@@ -129,7 +129,7 @@ pub(super) async fn list(
     }))
 }
 
-fn built_in(id: &str) -> Result<(usize, &'static templates::BuiltIn), ApiError> {
+fn built_in(id: &str) -> Result<&'static templates::BuiltIn, ApiError> {
     templates::built_in(id).ok_or_else(ApiError::not_found)
 }
 
@@ -158,34 +158,9 @@ pub(super) async fn built_in_state(
     Authenticated(_): Authenticated,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (_, template) = built_in(&id)?;
+    let template = built_in(&id)?;
     let update = off_thread(move || template.state()).await?;
     Ok(state_response(update))
-}
-
-/// `GET /templates/{id}/thumbnail`: one of Docs' templates as a page
-/// thumbnail, which the web app draws as it draws documents'.
-pub(super) async fn built_in_thumbnail(
-    Authenticated(_): Authenticated,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    let (index, _) = built_in(&id)?;
-    let json = off_thread(move || templates::thumbnail(index)).await?;
-    Ok((
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            ),
-            // A new release can change a template.
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-cache"),
-            ),
-        ],
-        json,
-    )
-        .into_response())
 }
 
 /// `GET /documents/{id}/template`: a document as a co-editing state for a

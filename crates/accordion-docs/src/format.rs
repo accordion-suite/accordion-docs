@@ -248,18 +248,35 @@ pub(crate) fn version_state(contents: &[u8]) -> (Vec<u8>, Pictures) {
         pictures,
         parts,
     } = html::read_document(contents);
+    (state_of(&blocks, &parts, setup.as_ref()), pictures)
+}
+
+/// A co-editing state of a file's first page ([`model::first_page`]),
+/// with its headers, footers, and page setup, for the web app to draw as a
+/// preview the way the editor shows it.
+pub(crate) fn preview_state(contents: &[u8]) -> Vec<u8> {
+    let html::Document {
+        blocks,
+        setup,
+        parts,
+        ..
+    } = html::read_document(contents);
+    let blocks = model::normalize(model::first_page(blocks));
+    state_of(&blocks, &parts, setup.as_ref())
+}
+
+fn state_of(blocks: &[Block], parts: &model::Parts, setup: Option<&PageSetup>) -> Vec<u8> {
     let doc = Doc::with_options(Options {
         offset_kind: OffsetKind::Bytes,
         ..Options::default()
     });
-    yjs::write_parts(&doc, &parts);
+    yjs::write_parts(&doc, parts);
     let fragment = doc.get_or_insert_xml_fragment(yjs::FRAGMENT);
     let page = doc.get_or_insert_map(yjs::PAGE);
     let mut txn = doc.transact_mut();
-    yjs::write_page(&mut txn, &page, setup.as_ref());
-    yjs::insert_blocks(&mut txn, &fragment, 0, &blocks);
-    let state = txn.encode_state_as_update_v1(&StateVector::default());
-    (state, pictures)
+    yjs::write_page(&mut txn, &page, setup);
+    yjs::insert_blocks(&mut txn, &fragment, 0, blocks);
+    txn.encode_state_as_update_v1(&StateVector::default())
 }
 
 /// A new document's file from a version of another's, through the schema,

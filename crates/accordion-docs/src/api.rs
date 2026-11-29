@@ -47,6 +47,7 @@ pub(crate) fn routes(state: DocsState) -> Router {
             post(add_image).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
         )
         .route("/documents/{id}/images/{hash}", get(image))
+        .route("/documents/{id}/preview", get(preview))
         .route(
             "/documents/{id}/comments",
             get(comments::list).post(comments::start),
@@ -82,10 +83,6 @@ pub(crate) fn routes(state: DocsState) -> Router {
         )
         .route("/templates", get(templates::list))
         .route("/templates/{id}/state", get(templates::built_in_state))
-        .route(
-            "/templates/{id}/thumbnail",
-            get(templates::built_in_thumbnail),
-        )
         .route(
             "/settings",
             get(templates::settings).put(templates::change_settings),
@@ -1008,6 +1005,62 @@ async fn image(
             ),
         ],
         Bytes::from_owner(picture.contents.clone()),
+    )
+        .into_response())
+}
+
+/// `GET /documents/{id}/preview`: the document's first page as a
+/// co-editing state ([`format::preview_state`]), which Docs' home and
+/// template gallery draw as the editor would, shrunk to a card. It's made
+/// from the saved file, so its tag is the file's hash, and browsers ask
+/// again each time but get it again only when the file changed.
+async fn preview(
+    State(state): State<DocsState>,
+    Authenticated(me): Authenticated,
+    Path(id): Path<ItemId>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    let (item, _) = reach(&state, &me, id).await?;
+    let ItemKind::File { blob, .. } = &item.kind else {
+        return Err(ApiError::not_found());
+    };
+    // The preview's version, so a change in what it holds sends it again.
+    let tag = format!("\"p1-{}\"", blob.hash);
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|one| one.trim() == tag));
+    let tag_header = HeaderValue::from_str(&tag).map_err(|_| ApiError::server_problem())?;
+    let cache = [
+        (header::ETAG, tag_header),
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        ),
+    ];
+    if fresh {
+        return Ok((StatusCode::NOT_MODIFIED, cache).into_response());
+    }
+    let contents = read_contents(&state, blob.hash).await?;
+    let update = tokio::task::spawn_blocking(move || format::preview_state(&contents))
+        .await
+        .map_err(|err| {
+            tracing::error!("couldn't make a document's preview: {err}");
+            ApiError::server_problem()
+        })?;
+    Ok((
+        cache,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        update,
     )
         .into_response())
 }

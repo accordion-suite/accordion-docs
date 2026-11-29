@@ -6,8 +6,6 @@
 //! into a new document, which starts in the browser as a draft, as
 //! **Blank document** does, so nothing is saved until something changes.
 
-use std::sync::OnceLock;
-
 use accordion_core::db::rusqlite::OptionalExtension;
 use accordion_core::db::{self, Database};
 use accordion_core::storage::{Error, Item, ItemKind, Storage};
@@ -71,17 +69,15 @@ pub(crate) static BUILT_IN: &[BuiltIn] = &[
     },
 ];
 
-pub(crate) fn built_in(id: &str) -> Option<(usize, &'static BuiltIn)> {
-    BUILT_IN
-        .iter()
-        .enumerate()
-        .find(|(_, template)| template.id == id)
+pub(crate) fn built_in(id: &str) -> Option<&'static BuiltIn> {
+    BUILT_IN.iter().find(|template| template.id == id)
 }
 
 impl BuiltIn {
-    /// The template as Docs writes a document, through the schema, so its
-    /// thumbnail is the document's.
-    pub(crate) fn file(&self) -> Vec<u8> {
+    /// The template as Docs writes a document, through the schema, which
+    /// the tests check it survives unchanged.
+    #[cfg(test)]
+    fn file(&self) -> Vec<u8> {
         format::file_from_version(self.file.as_bytes())
     }
 
@@ -89,17 +85,6 @@ impl BuiltIn {
     pub(crate) fn state(&self) -> Vec<u8> {
         format::version_state(self.file.as_bytes()).0
     }
-}
-
-/// Each built-in template's page thumbnail, made once.
-pub(crate) fn thumbnail(index: usize) -> &'static [u8] {
-    static THUMBNAILS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
-    &THUMBNAILS.get_or_init(|| {
-        BUILT_IN
-            .iter()
-            .map(|template| accordion_core::thumbnails::page_thumbnail(&template.file()))
-            .collect()
-    })[index]
 }
 
 /// The folder whose documents are a person's templates, at the top of
@@ -263,15 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn every_template_has_a_thumbnail_and_a_state() {
-        for (index, template) in BUILT_IN.iter().enumerate() {
-            let json: serde_json::Value = serde_json::from_slice(thumbnail(index)).unwrap();
-            assert!(
-                !json["lines"].as_array().unwrap().is_empty(),
-                "{} has an empty thumbnail",
-                template.id
-            );
-            assert!(!template.state().is_empty());
+    fn every_template_has_a_state() {
+        for template in BUILT_IN {
+            assert!(!template.state().is_empty(), "{}", template.id);
         }
     }
 }

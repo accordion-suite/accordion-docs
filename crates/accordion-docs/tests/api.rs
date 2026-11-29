@@ -578,6 +578,67 @@ async fn lists_each_documents_page_thumbnail() {
 }
 
 #[tokio::test]
+async fn a_preview_is_the_first_page_until_the_file_changes() {
+    let server = start().await;
+    let (status, made) = server
+        .api(
+            &server.alex,
+            "POST",
+            "/documents",
+            Some(json!({"page": "a5"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_str().unwrap();
+    let file = server.file_text(id).await.replace(
+        "<p></p>",
+        "<p>Cover</p><div class=\"page-break\"></div><p>Next</p>",
+    );
+    let top = server
+        .storage
+        .place_folder(server.alex.id, "docs")
+        .await
+        .unwrap();
+    server
+        .as_person(&server.alex)
+        .write_file(top, made["name"].as_str().unwrap(), file.as_bytes())
+        .await
+        .unwrap();
+
+    let path = format!("/documents/{id}/preview");
+    let (status, headers, state) = server.send(&server.alex, "GET", &path, Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        version_blocks(&state),
+        vec![Block::Paragraph(
+            Para::default(),
+            vec![Inline::Text("Cover".into(), Marks::default())]
+        )]
+    );
+    assert_eq!(headers["cache-control"], "private, no-cache");
+
+    // Asked again with its tag, it hasn't changed.
+    let response = server
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/docs{path}"))
+                .header("authorization", &server.alex.bearer)
+                .header("if-none-match", headers["etag"].clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    // Only people who can open the document see it.
+    let (status, _, _) = server.send(&server.sam, "GET", &path, Vec::new()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn people_reach_only_documents_shared_with_them() {
     let server = start().await;
     let id = server.new_document(&server.alex).await;
@@ -2311,11 +2372,6 @@ async fn templates_come_from_docs_and_from_templates_folders() {
         matches!(&blocks[0], Block::Paragraph(Para { kind: Some(_), .. }, _)),
         "the recipe starts with its title: {blocks:?}"
     );
-    let (status, thumbnail) = server
-        .api(alex, "GET", "/templates/recipe/thumbnail", None)
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(thumbnail["lines"][0]["runs"][0]["text"], "Recipe name");
     let (status, _) = server.api(alex, "GET", "/templates/nope/state", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 

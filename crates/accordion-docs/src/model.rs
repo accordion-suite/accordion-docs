@@ -1412,6 +1412,62 @@ pub fn first_text(blocks: &[Block]) -> Option<String> {
     None
 }
 
+/// About as much text as the densest first page holds, with room to spare,
+/// since the browser lays the page out and cuts it at the paper's end.
+const FIRST_PAGE: usize = 6000;
+
+/// The blocks a document's first page can show, for a preview of it: up to
+/// its first page break, or about a page's worth. A table of contents keeps
+/// every heading after the cut, as it lists them all.
+pub fn first_page(blocks: Vec<Block>) -> Vec<Block> {
+    let mut kept = Vec::new();
+    let mut size = 0;
+    let mut rest = blocks.into_iter();
+    for block in rest.by_ref() {
+        if block == Block::PageBreak || (size >= FIRST_PAGE && !kept.is_empty()) {
+            break;
+        }
+        size += weight(&block);
+        kept.push(block);
+    }
+    if kept.iter().any(|block| matches!(block, Block::Contents(_))) {
+        kept.extend(rest.filter(|block| matches!(block, Block::Heading(..))));
+    }
+    kept
+}
+
+/// About how much of a page a block takes, in characters: its text, with
+/// a line's worth for each paragraph and row, and more for a picture.
+fn weight(block: &Block) -> usize {
+    const LINE: usize = 80;
+    match block {
+        Block::Paragraph(_, inlines) | Block::Heading(_, _, inlines) => LINE + plain(inlines).len(),
+        Block::Quote(blocks) => blocks.iter().map(weight).sum(),
+        Block::Code(text) => LINE * text.lines().count().max(1) + text.len(),
+        Block::Bullets(_, items) | Block::Numbers(_, _, items) => {
+            items.iter().flatten().map(weight).sum()
+        }
+        Block::Checks(items) => items
+            .iter()
+            .flat_map(|(_, blocks)| blocks)
+            .map(weight)
+            .sum(),
+        Block::Table(rows) => rows
+            .iter()
+            .map(|row| {
+                LINE + row
+                    .cells
+                    .iter()
+                    .flat_map(|cell| &cell.content)
+                    .map(weight)
+                    .sum::<usize>()
+            })
+            .sum(),
+        Block::Image(_) => LINE * 20,
+        Block::Rule(_) | Block::PageBreak | Block::Contents(_) => LINE,
+    }
+}
+
 fn plain(inlines: &[Inline]) -> String {
     inlines
         .iter()
@@ -1600,6 +1656,27 @@ mod tests {
         assert_eq!(safe_link("JavaScript:alert(1)"), None);
         assert_eq!(safe_link("data:text/html,x"), None);
         assert_eq!(safe_link("/relative"), None);
+    }
+
+    #[test]
+    fn a_preview_keeps_the_first_page() {
+        let para = |words: &str| Block::Paragraph(Para::default(), vec![text(words)]);
+        let heading = |words: &str| Block::Heading(1, Para::default(), vec![text(words)]);
+        // Up to the first page break.
+        assert_eq!(
+            first_page(vec![para("Cover"), Block::PageBreak, para("Next")]),
+            vec![para("Cover")]
+        );
+        // About a page's worth of a long document.
+        let long = first_page(vec![para(&"word ".repeat(100)); 500]);
+        assert!((5..50).contains(&long.len()), "{}", long.len());
+        // A table of contents still lists the headings after the cut.
+        let mut blocks = vec![Block::Contents(ContentsStyle::Dotted)];
+        blocks.extend(vec![para(&"word ".repeat(100)); 100]);
+        blocks.push(heading("Late"));
+        let kept = first_page(blocks);
+        assert_eq!(kept.last(), Some(&heading("Late")));
+        assert!(kept.len() < 50);
     }
 
     #[test]
