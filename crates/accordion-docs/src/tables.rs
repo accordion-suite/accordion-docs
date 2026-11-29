@@ -35,4 +35,16 @@ CREATE TABLE docs_comments (
 ) STRICT;
 ",
     },
+    Migration {
+        version: 3,
+        name: "Keep each person's Docs settings",
+        sql: "
+-- The page a person's new documents start with, as JSON, from Page
+-- setup's Set as default. NULL follows the browser's region.
+CREATE TABLE docs_settings (
+    user TEXT PRIMARY KEY,
+    page TEXT
+) STRICT;
+",
+    },
 ];

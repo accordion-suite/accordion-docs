@@ -2288,3 +2288,186 @@ async fn keeps_versions_with_names_and_people_and_restores_them() {
     // Sam can't add to Alex's folder, so the copy is in Sam's own Docs.
     assert_eq!(copy["access"], "owner");
 }
+
+#[tokio::test]
+async fn templates_come_from_docs_and_from_templates_folders() {
+    let server = start().await;
+    let (alex, sam) = (&server.alex, &server.sam);
+
+    // Docs' own, each with a state to start from and a thumbnail.
+    let (status, gallery) = server.api(alex, "GET", "/templates", None).await;
+    assert_eq!(status, StatusCode::OK, "{gallery}");
+    let built_in = gallery["built_in"].as_array().unwrap();
+    assert_eq!(built_in.len(), 8);
+    assert_eq!(built_in[0], json!({ "id": "resume", "group": "personal" }));
+    assert_eq!(gallery["folder"], Value::Null);
+    assert_eq!(gallery["yours"], json!([]));
+    let (status, _, state) = server
+        .send(alex, "GET", "/templates/recipe/state", Vec::new())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let blocks = version_blocks(&state);
+    assert!(
+        matches!(&blocks[0], Block::Paragraph(Para { kind: Some(_), .. }, _)),
+        "the recipe starts with its title: {blocks:?}"
+    );
+    let (status, thumbnail) = server
+        .api(alex, "GET", "/templates/recipe/thumbnail", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(thumbnail["lines"][0]["runs"][0]["text"], "Recipe name");
+    let (status, _) = server.api(alex, "GET", "/templates/nope/state", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A draft from a template gets the template's name.
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &state);
+    let (status, made) = server
+        .api(
+            alex,
+            "POST",
+            "/documents",
+            Some(json!({ "page": "a4", "state": encoded, "name": "Recipe" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["name"], "Recipe.html");
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert!(server.file_text(&id).await.contains("Recipe name"));
+
+    // Save as template makes the folder, and the template shows in it,
+    // without the document's comments.
+    let (status, thread) = server
+        .api(
+            alex,
+            "POST",
+            &format!("/documents/{id}/comments"),
+            Some(new_thread("Too salty")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{thread}");
+    let (status, template) = server
+        .api(
+            alex,
+            "POST",
+            &format!("/documents/{id}/template"),
+            Some(json!({ "name": "Family recipe" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    assert_eq!(template["name"], "Family recipe.html");
+    let template_id = template["id"].as_str().unwrap().to_owned();
+    let text = server.file_text(&template_id).await;
+    assert!(text.contains("Recipe name"));
+    assert!(!text.contains("Too salty"));
+    let (_, gallery) = server.api(alex, "GET", "/templates", None).await;
+    let folder = gallery["folder"].as_str().unwrap().to_owned();
+    assert_eq!(gallery["yours"][0]["name"], "Family recipe.html");
+    assert_eq!(gallery["yours"][0]["folder"], folder.as_str());
+    let (_, again) = server
+        .api(
+            alex,
+            "POST",
+            &format!("/documents/{id}/template"),
+            Some(json!({ "name": "Family recipe.html" })),
+        )
+        .await;
+    assert_eq!(again["name"], "Family recipe (2).html");
+
+    // Sam sees Alex's templates once Alex shares the folder, but not
+    // Alex's other documents shared with Sam.
+    let (_, sam_gallery) = server.api(sam, "GET", "/templates", None).await;
+    assert_eq!(sam_gallery["shared"], json!([]));
+    let (status, _) = server
+        .api(
+            sam,
+            "GET",
+            &format!("/documents/{template_id}/template"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for item in [&folder, &id] {
+        server
+            .as_person(alex)
+            .share(item.parse().unwrap(), sam.id, ShareLevel::Viewer, alex.id)
+            .await
+            .unwrap();
+    }
+    let (_, sam_gallery) = server.api(sam, "GET", "/templates", None).await;
+    let shared: Vec<&str> = sam_gallery["shared"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|template| template["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(shared, ["Family recipe (2).html", "Family recipe.html"]);
+    assert_eq!(sam_gallery["shared"][0]["owner"], "Alex Kim");
+    let (status, _, state) = server
+        .send(
+            sam,
+            "GET",
+            &format!("/documents/{template_id}/template"),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(matches!(
+        &version_blocks(&state)[0],
+        Block::Paragraph(Para { kind: Some(_), .. }, _)
+    ));
+    // A viewer can't save into someone else's folder, so their template
+    // goes into a Templates folder of their own.
+    let (status, sams) = server
+        .api(
+            sam,
+            "POST",
+            &format!("/documents/{template_id}/template"),
+            Some(json!({ "name": "Mine" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{sams}");
+    let (_, sam_gallery) = server.api(sam, "GET", "/templates", None).await;
+    assert_eq!(sam_gallery["yours"][0]["name"], "Mine.html");
+    assert_ne!(sam_gallery["folder"], folder.as_str());
+}
+
+#[tokio::test]
+async fn new_documents_start_on_the_persons_default_page() {
+    let server = start().await;
+    let alex = &server.alex;
+    let (status, settings) = server.api(alex, "GET", "/settings", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings, json!({ "page": null }));
+    let page = json!({ "size": "a5", "landscape": true, "margins": [36.0, 36.0, 36.0, 36.0] });
+    let (status, settings) = server
+        .api(alex, "PUT", "/settings", Some(json!({ "page": page })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert_eq!(settings["page"], page);
+    // Margins that don't fit are made to fit.
+    let (_, fitted) = server
+        .api(
+            alex,
+            "PUT",
+            "/settings",
+            Some(json!({ "page": { "size": "a5", "landscape": true, "margins": [288, 288, 288, 288] } })),
+        )
+        .await;
+    assert!(fitted["page"]["margins"][0].as_f64().unwrap() < 288.0);
+    server
+        .api(alex, "PUT", "/settings", Some(json!({ "page": page })))
+        .await;
+    let id = server.new_document(alex).await;
+    let text = server.file_text(&id).await;
+    assert!(
+        text.contains(r#"data-page="a5" data-orientation="landscape" data-margins="36 36 36 36""#),
+        "{text}"
+    );
+    // Others keep theirs.
+    let (_, sams) = server.api(&server.sam, "GET", "/settings", None).await;
+    assert_eq!(sams["page"], Value::Null);
+    let (_, cleared) = server
+        .api(alex, "PUT", "/settings", Some(json!({ "page": null })))
+        .await;
+    assert_eq!(cleared["page"], Value::Null);
+}

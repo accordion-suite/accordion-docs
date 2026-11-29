@@ -23,6 +23,7 @@ mod office;
 pub mod picture;
 pub mod style;
 mod tables;
+mod templates;
 pub mod yjs;
 
 use accordion_core::coedit::CoEditing;
@@ -36,6 +37,7 @@ use axum::extract::FromRef;
 
 use crate::comments::Comments;
 use crate::images::Images;
+use crate::templates::Settings;
 
 /// Docs' place beside My Drive.
 pub(crate) const PLACE: AppPlace = AppPlace {
@@ -68,7 +70,8 @@ impl Module for Docs {
         Box::pin(async move {
             services.storage.add_place(PLACE);
             let images = Images::open(services.db.clone()).await?;
-            let comments = Comments::open(services.db).await?;
+            let comments = Comments::open(services.db.clone()).await?;
+            let settings = Settings::open(services.db).await?;
             let state = DocsState {
                 identity: services.identity,
                 storage: services.storage.clone(),
@@ -77,6 +80,7 @@ impl Module for Docs {
                 live: services.live,
                 images: images.clone(),
                 comments: comments.clone(),
+                settings,
                 events: services.events,
             };
             Ok(Started {
@@ -129,6 +133,8 @@ struct DocsState {
     images: Images,
     /// Comments on documents.
     comments: Comments,
+    /// Each person's Docs settings.
+    settings: Settings,
     /// The event log, which rings people's bells about comments.
     events: Events,
 }

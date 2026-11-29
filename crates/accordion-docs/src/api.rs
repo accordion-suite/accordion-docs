@@ -32,6 +32,7 @@ use crate::picture::{self, Picture, Pictures};
 use crate::{DocsState, PLACE, docx, html, markdown, odt};
 
 mod comments;
+mod templates;
 mod versions;
 
 pub(crate) fn routes(state: DocsState) -> Router {
@@ -74,6 +75,20 @@ pub(crate) fn routes(state: DocsState) -> Router {
         .route(
             "/documents/{id}/versions/{version}/copy",
             post(versions::copy),
+        )
+        .route(
+            "/documents/{id}/template",
+            get(templates::document_state).post(templates::save),
+        )
+        .route("/templates", get(templates::list))
+        .route("/templates/{id}/state", get(templates::built_in_state))
+        .route(
+            "/templates/{id}/thumbnail",
+            get(templates::built_in_thumbnail),
+        )
+        .route(
+            "/settings",
+            get(templates::settings).put(templates::change_settings),
         )
         .route("/imports", post(import))
         .with_state(state)
@@ -243,8 +258,12 @@ struct NewDocument {
     /// given.
     folder: Option<ItemId>,
     /// The paper size, which the web app picks by the person's region.
-    /// Letter if not given.
+    /// Without it, the person's own default page from **Page setup**, or
+    /// Letter.
     page: Option<PageSize>,
+    /// Its name, such as a template's, which gets `.html` and a number if
+    /// it's taken. "Untitled document" if not given.
+    name: Option<String>,
     /// The co-editing state of a document someone started in the browser,
     /// in base64: the web app makes a document's file only once something
     /// in it changes, so a document opened and left blank leaves nothing
@@ -279,8 +298,20 @@ async fn create(
         }
         _ => top,
     };
+    let stem = match &request.name {
+        Some(name) => copy_stem(name)?.to_owned(),
+        None => NEW_NAME.to_owned(),
+    };
     let storage = state.storage.acting_as(accordion_module::auth::actor(&me));
-    let setup = PageSetup::new(request.page.unwrap_or_default());
+    let setup = match request.page {
+        Some(size) => PageSetup::new(size),
+        None => state
+            .settings
+            .page(user)
+            .await
+            .map_err(templates::settings_problem)?
+            .unwrap_or_else(|| PageSetup::new(PageSize::default())),
+    };
     let contents = match request.state {
         None => new_document(&setup),
         Some(state_text) => {
@@ -301,29 +332,14 @@ async fn create(
                 .ok_or_else(unreadable_draft)?
         }
     };
-    let mut created = None;
-    for number in 1..=100 {
-        let name = match number {
-            1 => format!("{NEW_NAME}.html"),
-            n => format!("{NEW_NAME} ({n}).html"),
-        };
-        match storage
-            .create_file(folder, &name, contents.as_slice())
-            .await
-        {
-            Err(Error::NameTaken { .. }) => continue,
-            result => {
-                created = Some(result?);
-                break;
-            }
-        }
-    }
-    let item = created.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "This folder has too many untitled documents. Rename some, then try again.",
-        )
-    })?;
+    let item = create_numbered(&storage, folder, &stem, &contents)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "This folder has too many documents with that name. Rename some, then try again.",
+            )
+        })?;
     Ok((
         StatusCode::CREATED,
         Json(DocumentView::new(&state, item, "owner", None)),
@@ -363,6 +379,27 @@ async fn copy(
         html::with_comments(&contents, &[])
     };
     make_copy(&state, &me, &item, stem, without_comments).await
+}
+
+/// Makes a document named `stem` in `folder`, numbered if that's taken,
+/// such as "Untitled document (2).html". `None` once 100 are taken.
+async fn create_numbered(
+    storage: &Storage,
+    folder: ItemId,
+    stem: &str,
+    contents: &[u8],
+) -> Result<Option<Item>, Error> {
+    for number in 1..=100 {
+        let name = match number {
+            1 => format!("{stem}.html"),
+            n => format!("{stem} ({n}).html"),
+        };
+        match storage.create_file(folder, &name, contents).await {
+            Err(Error::NameTaken { .. }) => continue,
+            result => return result.map(Some),
+        }
+    }
+    Ok(None)
 }
 
 /// A copy's name without `.html`, which it gets back when it's made.
