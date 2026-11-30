@@ -16,6 +16,7 @@ mod format;
 pub mod html;
 mod images;
 pub mod import;
+mod known;
 pub mod markdown;
 pub mod model;
 pub mod odt;
@@ -37,6 +38,7 @@ use axum::extract::FromRef;
 
 use crate::comments::Comments;
 use crate::images::Images;
+use crate::known::Known;
 use crate::templates::Settings;
 
 /// Docs' place beside My Drive.
@@ -71,6 +73,7 @@ impl Module for Docs {
             services.storage.add_place(PLACE);
             let images = Images::open(services.db.clone()).await?;
             let comments = Comments::open(services.db.clone()).await?;
+            let known = Known::open(services.db.clone()).await?;
             let settings = Settings::open(services.db).await?;
             let state = DocsState {
                 identity: services.identity,
@@ -80,6 +83,7 @@ impl Module for Docs {
                 live: services.live,
                 images: images.clone(),
                 comments: comments.clone(),
+                known: known.clone(),
                 settings,
                 events: services.events,
             };
@@ -88,16 +92,28 @@ impl Module for Docs {
                     api: Some(api::routes(state)),
                     ..Routes::default()
                 },
-                background: Some(Box::pin(tidy(images, comments, services.storage, stopping))),
+                background: Some(Box::pin(tidy(
+                    images,
+                    comments,
+                    known,
+                    services.storage,
+                    stopping,
+                ))),
             })
         })
     }
 }
 
 /// Once a day, from a minute after starting, leaves out pictures no
-/// document has used for months, and the comments of documents deleted for
-/// good.
-async fn tidy(images: Images, comments: Comments, storage: Storage, stopping: Stopping) {
+/// document has used for months, and lets go of what Docs keeps about
+/// documents deleted for good.
+async fn tidy(
+    images: Images,
+    comments: Comments,
+    known: Known,
+    storage: Storage,
+    stopping: Stopping,
+) {
     let work = async {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         loop {
@@ -110,6 +126,11 @@ async fn tidy(images: Images, comments: Comments, storage: Storage, stopping: St
                 Ok(0) => {}
                 Ok(removed) => tracing::info!(removed, "let go of deleted documents' comments"),
                 Err(err) => tracing::warn!(%err, "couldn't tidy documents' comments"),
+            }
+            match known.tidy(&storage).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "forgot documents deleted for good"),
+                Err(err) => tracing::warn!(%err, "couldn't tidy the documents Docs knows"),
             }
             tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
         }
@@ -133,6 +154,8 @@ struct DocsState {
     images: Images,
     /// Comments on documents.
     comments: Comments,
+    /// The files Docs has seen as documents.
+    known: Known,
     /// Each person's Docs settings.
     settings: Settings,
     /// The event log, which rings people's bells about comments.

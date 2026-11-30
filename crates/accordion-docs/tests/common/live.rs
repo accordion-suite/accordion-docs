@@ -10,9 +10,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use yrs::encoding::read::Cursor;
 use yrs::sync::{Message as YMessage, MessageReader, SyncMessage};
+use yrs::types::text::YChange;
 use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, OffsetKind, Options, ReadTxn, Transact, Update, XmlFragment};
+use yrs::{
+    Any, Doc, OffsetKind, Options, Out, ReadTxn, Text, Transact, Update, XmlFragment, XmlTextRef,
+};
 
 use super::{Person, Server, paragraph};
 
@@ -193,4 +196,39 @@ impl Browser {
         })
         .await;
     }
+}
+
+/// Takes in what the server sends until every copy is the same, and
+/// returns it.
+pub async fn settle(browsers: &mut [&mut Browser]) -> Vec<Block> {
+    for _ in 0..15 {
+        for browser in browsers.iter_mut() {
+            browser.take_in().await;
+        }
+        let first = browsers[0].blocks();
+        if browsers.iter().all(|browser| browser.blocks() == first) {
+            return first;
+        }
+    }
+    for browser in browsers.iter() {
+        assert_eq!(browser.blocks(), browsers[0].blocks());
+    }
+    unreachable!()
+}
+
+/// The text of a run, without its marks.
+pub fn plain<T: ReadTxn>(txn: &T, text: &XmlTextRef) -> String {
+    text.diff(txn, YChange::identity)
+        .into_iter()
+        .filter_map(|chunk| match chunk.insert {
+            Out::Any(Any::String(text)) => Some(text.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the `nth` character of `text` starts, in UTF-16 code units, as the
+/// editor counts.
+pub fn utf16_at(text: &str, nth: usize) -> u32 {
+    text.chars().take(nth).map(|c| c.len_utf16() as u32).sum()
 }

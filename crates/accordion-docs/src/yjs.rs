@@ -18,7 +18,7 @@ use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode as _;
 use yrs::updates::encoder::Encode as _;
 use yrs::{
-    Any, Assoc, IndexedSequence, Map, MapRef, Number, Out, ReadTxn, StickyIndex, Text,
+    Any, Assoc, IndexedSequence, Map, MapRef, Number, OffsetKind, Out, ReadTxn, StickyIndex, Text,
     TransactionMut, Xml, XmlElementPrelim, XmlElementRef, XmlFragment, XmlFragmentRef, XmlOut,
     XmlTextPrelim, XmlTextRef,
 };
@@ -793,14 +793,34 @@ fn points(twips: model::Twips) -> Any {
     Any::Number(Number::try_i64(model::points(twips)))
 }
 
-/// A paragraph's or heading's layout as its attributes. Parts that aren't
-/// set are left out, as y-prosemirror leaves out attributes that are null.
+/// A paragraph's or heading's layout as its attributes.
 fn insert_para(txn: &mut TransactionMut, el: &XmlElementRef, para: &Para) {
+    for (name, value) in para_attributes(para) {
+        el.insert_attribute(txn, name, value);
+    }
+}
+
+/// The attributes a paragraph's or heading's layout may set.
+const PARA_KEYS: [&str; 8] = [
+    "kind",
+    "align",
+    "indent",
+    "indent_right",
+    "first_line",
+    "line_height",
+    "space_before",
+    "space_after",
+];
+
+/// A layout's attributes. Parts that aren't set are left out, as
+/// y-prosemirror leaves out attributes that are null.
+fn para_attributes(para: &Para) -> Vec<(&'static str, Any)> {
+    let mut attributes = Vec::new();
     if let Some(kind) = para.kind {
-        el.insert_attribute(txn, "kind", Any::from(kind.name()));
+        attributes.push(("kind", Any::from(kind.name())));
     }
     if para.align != Align::Left {
-        el.insert_attribute(txn, "align", Any::from(para.align.name()));
+        attributes.push(("align", Any::from(para.align.name())));
     }
     for (name, twips) in [
         ("indent", para.indent),
@@ -808,21 +828,141 @@ fn insert_para(txn: &mut TransactionMut, el: &XmlElementRef, para: &Para) {
         ("first_line", para.first_line),
     ] {
         if twips != 0 {
-            el.insert_attribute(txn, name, points(twips));
+            attributes.push((name, points(twips)));
         }
     }
     if let Some(line) = para.line {
-        el.insert_attribute(
-            txn,
+        attributes.push((
             "line_height",
             Any::Number(Number::try_i64(f64::from(line) / 100.0)),
-        );
+        ));
     }
     for (name, space) in [("space_before", para.before), ("space_after", para.after)] {
         if let Some(twips) = space {
-            el.insert_attribute(txn, name, points(twips));
+            attributes.push((name, points(twips)));
         }
     }
+    attributes
+}
+
+/// Makes `element`, one of the document's blocks, read as `new` by changing
+/// only what differs: its layout's attributes that changed, and the stretch
+/// of its text between what stays the same at either end. Comment threads
+/// and people's places in the text that stays keep to it, and so does
+/// typing merged in from elsewhere, all of which replacing the block would
+/// lose. Changes nothing and returns `false` unless `element` and `new` are
+/// both paragraphs, or both headings, of text without line breaks or
+/// footnotes.
+pub fn edit_in_place(txn: &mut TransactionMut, element: &XmlElementRef, new: &Block) -> bool {
+    let (tag, level, para, inlines) = match new {
+        Block::Paragraph(para, inlines) => ("paragraph", None, para, inlines),
+        Block::Heading(level, para, inlines) => ("heading", Some(*level), para, inlines),
+        _ => return false,
+    };
+    if element.tag().as_ref() != tag {
+        return false;
+    }
+    let mut wanted = Vec::new();
+    for inline in inlines {
+        let Inline::Text(text, marks) = inline else {
+            return false;
+        };
+        let marks = marks.clone().normalized();
+        wanted.extend(text.chars().map(|c| (c, marks.clone())));
+    }
+    let text = match element.len(txn) {
+        0 => None,
+        1 => match element.get(txn, 0) {
+            Some(XmlOut::Text(text)) => Some(text),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let mut have = Vec::new();
+    if let Some(text) = &text {
+        for chunk in text.diff(txn, YChange::identity) {
+            let Out::Any(Any::String(chunk_text)) = chunk.insert else {
+                return false;
+            };
+            let marks = marks(chunk.attributes.as_deref()).normalized();
+            have.extend(chunk_text.chars().map(|c| (c, marks.clone())));
+        }
+    }
+
+    if let Some(level) = level
+        && number(txn, element, "level").unwrap_or(1).clamp(1, 6) != i64::from(level)
+    {
+        element.insert_attribute(txn, "level", int(i64::from(level)));
+    }
+    let mut layout = para_attributes(para);
+    for key in PARA_KEYS {
+        let wanted = layout
+            .iter()
+            .position(|(name, _)| *name == key)
+            .map(|at| layout.swap_remove(at).1);
+        let current = match element.get_attribute(txn, key) {
+            Some(Out::Any(any)) => Some(any),
+            Some(_) => Some(Any::Undefined),
+            None => None,
+        };
+        if current != wanted {
+            match wanted {
+                Some(value) => {
+                    element.insert_attribute(txn, key, value);
+                }
+                None => element.remove_attribute(txn, &key),
+            }
+        }
+    }
+
+    let same_start = have
+        .iter()
+        .zip(&wanted)
+        .take_while(|(have, wanted)| have == wanted)
+        .count();
+    let same_end = have[same_start..]
+        .iter()
+        .rev()
+        .zip(wanted[same_start..].iter().rev())
+        .take_while(|(have, wanted)| have == wanted)
+        .count();
+    let removed = &have[same_start..have.len() - same_end];
+    let added = &wanted[same_start..wanted.len() - same_end];
+    if removed.is_empty() && added.is_empty() {
+        return true;
+    }
+    let text = match text {
+        Some(text) => text,
+        None => element.insert(txn, 0, XmlTextPrelim::new("")),
+    };
+    let kind = txn.doc().offset_kind();
+    let length = |chars: &[(char, Marks)]| -> u32 {
+        chars
+            .iter()
+            .map(|(c, _)| match kind {
+                OffsetKind::Bytes => c.len_utf8() as u32,
+                OffsetKind::Utf16 => c.len_utf16() as u32,
+            })
+            .sum()
+    };
+    // The new text goes in before the old comes out: Yjs puts text typed
+    // where text was deleted after the deleted text, which would put it
+    // after anything someone else typed at the deletion's end.
+    let from = length(&have[..same_start]);
+    let mut at = from;
+    for run in added.chunk_by(|a, b| a.1 == b.1) {
+        let piece: String = run.iter().map(|(c, _)| c).collect();
+        let mut attrs = attributes(&run[0].1);
+        for name in MARK_NAMES {
+            attrs.entry(name.into()).or_insert(Any::Null);
+        }
+        text.insert_with_attributes(txn, at, &piece, attrs);
+        at += length(run);
+    }
+    if !removed.is_empty() {
+        text.remove_range(txn, at, length(removed));
+    }
+    true
 }
 
 fn insert_block<P: XmlFragment>(

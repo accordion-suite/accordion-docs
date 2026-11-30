@@ -47,4 +47,15 @@ CREATE TABLE docs_settings (
 ) STRICT;
 ",
     },
+    Migration {
+        version: 4,
+        name: "Remember which files are documents",
+        sql: "
+-- Every file Docs has seen as a document, so one another program saved
+-- without Docs' marker stays a document.
+CREATE TABLE docs_documents (
+    item TEXT PRIMARY KEY
+) STRICT;
+",
+    },
 ];

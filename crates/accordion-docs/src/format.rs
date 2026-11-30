@@ -8,14 +8,14 @@
 
 use accordion_core::coedit::{Format, FormatError};
 use yrs::updates::decoder::Decode;
-use yrs::{Doc, OffsetKind, Options, ReadTxn, StateVector, Transact, Update, XmlFragment};
+use yrs::{Doc, OffsetKind, Options, ReadTxn, StateVector, Transact, Update, XmlFragment, XmlOut};
 
 use accordion_types::ItemId;
 
 use crate::comments::{self, Comments, Thread};
 use crate::html;
 use crate::images::Images;
-use crate::model::{self, Block, PageSetup};
+use crate::model::{self, Block, Inline, PageSetup};
 use crate::picture::Pictures;
 use crate::yjs;
 
@@ -56,16 +56,55 @@ impl Format for DocFormat {
         }
         let have = yjs::read_each(&txn, &fragment);
         let (same_start, same_end) = unchanged_ends(&have, &wanted);
-        let removed = have.len() - same_start - same_end;
-        if removed > 0 {
-            fragment.remove_range(&mut txn, same_start as u32, removed as u32);
+        let old = &have[same_start..have.len() - same_end];
+        let new = &wanted[same_start..wanted.len() - same_end];
+        let mut at = same_start as u32;
+        let (mut i, mut j) = (0, 0);
+        let unchanged = matching(old.len(), new.len(), |i, j| {
+            old[i].as_ref() == Some(&new[j])
+        });
+        for (next_i, next_j) in unchanged.into_iter().chain([(old.len(), new.len())]) {
+            // Between two blocks that stay, each block that changed is
+            // edited into its new self where it can be, so what's still in
+            // it keeps its threads, carets, and merged typing. The others
+            // go, and new ones come in.
+            let (gap_i, gap_j) = (i, j);
+            let similar = matching(next_i - gap_i, next_j - gap_j, |a, b| {
+                similar(old[gap_i + a].as_ref(), &new[gap_j + b])
+            });
+            let end = (next_i - gap_i, next_j - gap_j);
+            for (pair_i, pair_j) in similar.into_iter().chain([end]) {
+                let (pair_i, pair_j) = (gap_i + pair_i, gap_j + pair_j);
+                if pair_i > i {
+                    fragment.remove_range(&mut txn, at, (pair_i - i) as u32);
+                }
+                yjs::insert_blocks(&mut txn, &fragment, at, &new[j..pair_j]);
+                at += (pair_j - j) as u32;
+                (i, j) = (pair_i, pair_j);
+                if i == next_i {
+                    break;
+                }
+                let edited = match fragment.get(&txn, at) {
+                    Some(XmlOut::Element(element)) => {
+                        yjs::edit_in_place(&mut txn, &element, &new[j])
+                    }
+                    _ => false,
+                };
+                if !edited {
+                    fragment.remove_range(&mut txn, at, 1);
+                    yjs::insert_blocks(&mut txn, &fragment, at, std::slice::from_ref(&new[j]));
+                }
+                at += 1;
+                i += 1;
+                j += 1;
+            }
+            // The block that stays.
+            if i < old.len() {
+                at += 1;
+                i += 1;
+                j += 1;
+            }
         }
-        yjs::insert_blocks(
-            &mut txn,
-            &fragment,
-            same_start as u32,
-            &wanted[same_start..wanted.len() - same_end],
-        );
         Ok(())
     }
 
@@ -108,9 +147,15 @@ impl Format for DocFormat {
     /// The same text, page setup, and headers and footers. The states in
     /// two files differ whenever one was written elsewhere, such as a
     /// restored version, and the comments are Docs' own, not the file's.
+    /// A file without Docs' marker isn't Docs' page, whatever its text, so
+    /// Docs saves its own page over it, which also puts back the state and
+    /// comments it left out.
     fn same_document(&self, written: &[u8], contents: &[u8]) -> bool {
         if written == contents {
             return true;
+        }
+        if !html::is_document(contents) {
+            return false;
         }
         let (written, contents) = (html::read_document(written), html::read_document(contents));
         written.blocks == contents.blocks
@@ -134,6 +179,84 @@ fn unchanged_ends(have: &[Option<Block>], wanted: &[Block]) -> (usize, usize) {
         .take_while(|(have, wanted)| same(have, wanted))
         .count();
     (start, end)
+}
+
+/// The most pairs of blocks [`matching`] compares, about a second's work.
+/// Past it, a change replaces every block between the first and last that
+/// changed.
+const MAX_COMPARED: usize = 4_000_000;
+
+/// The longest run of pairs, one from each of `a` and `b` blocks, in order,
+/// for which `same` holds, as `(index in a, index in b)` relative to the
+/// start of each. A run of the same blocks in two lists of them is what's
+/// common to both.
+fn matching(a: usize, b: usize, same: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+    if a == 0 || b == 0 || a.saturating_mul(b) > MAX_COMPARED {
+        return Vec::new();
+    }
+    // `longest[i * (b + 1) + j]` is the longest run in `a[i..]` and `b[j..]`.
+    let width = b + 1;
+    let mut longest = vec![0u32; (a + 1) * width];
+    for i in (0..a).rev() {
+        for j in (0..b).rev() {
+            longest[i * width + j] = if same(i, j) {
+                longest[(i + 1) * width + j + 1] + 1
+            } else {
+                longest[(i + 1) * width + j].max(longest[i * width + j + 1])
+            };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a && j < b {
+        if same(i, j) && longest[i * width + j] == longest[(i + 1) * width + j + 1] + 1 {
+            pairs.push((i, j));
+            i += 1;
+            j += 1;
+        } else if longest[(i + 1) * width + j] >= longest[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+/// Whether `new` is most likely `old` edited: both paragraphs, or both
+/// headings, whose text is at least half the same at its start and end.
+fn similar(old: Option<&Block>, new: &Block) -> bool {
+    let text = |block: &Block| -> Option<(u8, Vec<char>)> {
+        let (kind, inlines) = match block {
+            Block::Paragraph(_, inlines) => (0, inlines),
+            Block::Heading(_, _, inlines) => (1, inlines),
+            _ => return None,
+        };
+        let mut text = Vec::new();
+        for inline in inlines {
+            if let Inline::Text(run, _) = inline {
+                text.extend(run.chars());
+            }
+        }
+        Some((kind, text))
+    };
+    let (Some((old_kind, old)), Some((new_kind, new))) = (old.and_then(text), text(new)) else {
+        return false;
+    };
+    if old_kind != new_kind {
+        return false;
+    }
+    let shorter = old.len().min(new.len());
+    if shorter == 0 {
+        return old.len() == new.len();
+    }
+    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (start + end) * 2 >= shorter
 }
 
 impl DocFormat {
@@ -791,6 +914,179 @@ mod tests {
         // The blocks that didn't change are the same ones.
         assert_eq!(fragment.get(&doc.transact(), 0).unwrap().id(), first_id);
         assert_eq!(fragment.get(&doc.transact(), 2).unwrap().id(), last_id);
+    }
+
+    #[test]
+    fn a_change_outside_edits_a_changed_paragraph_where_it_differs() {
+        let doc = doc();
+        let file = |blocks: &[Block]| {
+            html::page(
+                blocks,
+                &crate::model::Parts::default(),
+                None,
+                None,
+                &Pictures::new(),
+            )
+        };
+        let first = file(&[paragraph("One"), paragraph("Two words"), paragraph("Three")]);
+        format().absorb(&doc, first.as_bytes()).unwrap();
+        let fragment = doc.get_or_insert_xml_fragment(yjs::FRAGMENT);
+        let ids = |doc: &Doc| -> Vec<_> {
+            let txn = doc.transact();
+            (0..fragment.len(&txn))
+                .map(|at| fragment.get(&txn, at).unwrap().id())
+                .collect()
+        };
+        let before = ids(&doc);
+
+        // A paragraph added before one whose text changed, and one gone
+        // after it: the changed one is still the same paragraph.
+        let changed = file(&[
+            paragraph("One"),
+            paragraph("New"),
+            paragraph("Two more words"),
+        ]);
+        format().absorb(&doc, changed.as_bytes()).unwrap();
+        assert_eq!(blocks(&doc), html::read(changed.as_bytes()));
+        let after = ids(&doc);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[2], before[1]);
+    }
+
+    /// A small, steady random number source, so a failure happens again.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    fn random_inline(random: &mut Random) -> Inline {
+        const PIECES: [&str; 7] = ["a", "bé", "🍮", "word ", "日本", " ", "x"];
+        if random.below(10) == 0 {
+            return Inline::Break;
+        }
+        let text: String = (0..1 + random.below(3))
+            .map(|_| PIECES[random.below(PIECES.len())])
+            .collect();
+        Inline::Text(
+            text,
+            Marks {
+                bold: random.below(3) == 0,
+                italic: random.below(4) == 0,
+                link: (random.below(6) == 0).then(|| "https://example.com/".into()),
+                ..Marks::default()
+            },
+        )
+    }
+
+    fn random_block(random: &mut Random) -> Block {
+        let inlines = (0..random.below(5))
+            .map(|_| random_inline(random))
+            .collect();
+        let para = Para {
+            align: [model::Align::Left, model::Align::Center][random.below(2)],
+            ..Para::default()
+        };
+        match random.below(4) {
+            0 => Block::Heading(1 + random.below(3) as u8, para, inlines),
+            _ => Block::Paragraph(para, inlines),
+        }
+    }
+
+    /// `blocks` with a few random changes, as someone editing elsewhere
+    /// might make: text typed, deleted, or restyled, blocks added and
+    /// removed, and layouts and heading levels changed.
+    fn random_change(random: &mut Random, blocks: &[Block]) -> Vec<Block> {
+        let mut changed = Vec::new();
+        for block in blocks {
+            match random.below(12) {
+                0 => continue,
+                1 => changed.push(random_block(random)),
+                _ => {}
+            }
+            let mut block = block.clone();
+            let (Block::Paragraph(para, inlines) | Block::Heading(_, para, inlines)) = &mut block
+            else {
+                unreachable!()
+            };
+            match random.below(8) {
+                0 if !inlines.is_empty() => {
+                    inlines.remove(random.below(inlines.len()));
+                }
+                1 => {
+                    let at = random.below(inlines.len() + 1);
+                    inlines.insert(at, random_inline(random));
+                }
+                2 | 3 if !inlines.is_empty() => {
+                    let at = random.below(inlines.len());
+                    if let Inline::Text(text, marks) = &mut inlines[at] {
+                        let chars: Vec<char> = text.chars().collect();
+                        let from = random.below(chars.len() + 1);
+                        let to = from + random.below(chars.len() - from + 1);
+                        let Inline::Text(typed, _) = random_inline(random) else {
+                            continue;
+                        };
+                        *text = chars[..from]
+                            .iter()
+                            .chain(typed.chars().collect::<Vec<_>>().iter())
+                            .chain(&chars[to..])
+                            .collect();
+                        if random.below(3) == 0 {
+                            marks.bold = !marks.bold;
+                        }
+                    }
+                }
+                4 => para.align = model::Align::Right,
+                _ => {}
+            }
+            if let Block::Heading(level, _, _) = &mut block
+                && random.below(6) == 0
+            {
+                *level = 1 + random.below(6) as u8;
+            }
+            changed.push(block);
+        }
+        if random.below(4) == 0 {
+            changed.push(random_block(random));
+        }
+        changed
+    }
+
+    #[test]
+    fn any_change_from_outside_reads_back_as_the_file() {
+        let mut random = Random(0x2545_f491_4f6c_dd1d);
+        for offset_kind in [OffsetKind::Bytes, OffsetKind::Utf16] {
+            for round in 0..300 {
+                let doc = Doc::with_options(Options {
+                    offset_kind,
+                    ..Options::default()
+                });
+                let mut current: Vec<Block> = (0..1 + random.below(6))
+                    .map(|_| random_block(&mut random))
+                    .collect();
+                for _ in 0..5 {
+                    let file = html::page(
+                        &current,
+                        &crate::model::Parts::default(),
+                        None,
+                        None,
+                        &Pictures::new(),
+                    );
+                    format().absorb(&doc, file.as_bytes()).unwrap();
+                    assert_eq!(
+                        blocks(&doc),
+                        html::read(file.as_bytes()),
+                        "round {round}, {offset_kind:?}"
+                    );
+                    current = random_change(&mut random, &current);
+                }
+            }
+        }
     }
 
     #[test]

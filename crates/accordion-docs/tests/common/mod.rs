@@ -12,13 +12,13 @@ use accordion_core::db::Database;
 use accordion_core::events::{Actor, Events, Via};
 use accordion_core::identity::{AuthMethod, Client, Identity, NewUser, Session};
 use accordion_core::live::Live;
-use accordion_core::storage::Storage;
+use accordion_core::storage::{ShareLevel, Storage};
 use accordion_core::takeout::{self, Imports, Takeout};
 use accordion_core::texts::{self, Texts};
 use accordion_core::thumbnails::{Thumbnails, Tools};
 use accordion_core::transcripts::Transcripts;
-use accordion_docs::Docs;
 use accordion_docs::model::{Block, Inline, Marks, Para};
+use accordion_docs::{Docs, html, yjs};
 use accordion_module::{Module, Services, Stopping};
 use accordion_types::{ItemId, Role, UserId};
 use axum::Router;
@@ -28,6 +28,8 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tokio::sync::watch;
 use tower::ServiceExt;
+use yrs::updates::decoder::Decode;
+use yrs::{Doc, OffsetKind, Options, Transact, Update};
 
 /// Saves quickly, so tests see edits reach their files.
 pub const QUICK: Timing = Timing {
@@ -357,4 +359,42 @@ impl XorShift {
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
+}
+
+pub async fn share(server: &Server, id: &str, with: &Person, level: ShareLevel) {
+    server
+        .as_person(&server.alex)
+        .share(id.parse().unwrap(), with.id, level, server.alex.id)
+        .await
+        .unwrap();
+}
+
+pub async fn file_blocks(server: &Server, id: &str) -> Vec<Block> {
+    html::read(server.file_text(id).await.as_bytes())
+}
+
+/// The document a new one starts as.
+pub fn blank() -> Vec<Block> {
+    vec![Block::Paragraph(Para::default(), Vec::new())]
+}
+
+/// Checks that the file Docs saved is the document: its body, and the
+/// co-editing state in its data block.
+pub async fn assert_file_is(server: &Server, id: &str, blocks: &[Block]) {
+    let text = server.file_text(id).await;
+    assert_eq!(html::read(text.as_bytes()), blocks, "the file's body");
+    let state = html::state_in(text.as_bytes()).expect("a state");
+    let doc = Doc::with_options(Options {
+        offset_kind: OffsetKind::Bytes,
+        ..Options::default()
+    });
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&state).unwrap())
+        .unwrap();
+    let fragment = doc.get_or_insert_xml_fragment(yjs::FRAGMENT);
+    assert_eq!(
+        yjs::read(&doc.transact(), &fragment),
+        blocks,
+        "the file's state"
+    );
 }

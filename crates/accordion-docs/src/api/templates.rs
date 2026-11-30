@@ -47,7 +47,7 @@ pub(super) async fn list(
     let user = me.user.id;
     let folder = templates::folder(&state.storage, user).await?;
     let mut yours: Vec<DocumentView> = match folder {
-        Some(folder) => documents_in(&state.storage, folder)
+        Some(folder) => documents_in(&state, folder)
             .await?
             .into_iter()
             .map(|item| DocumentView::new(&state, item, "owner", None))
@@ -76,8 +76,8 @@ pub(super) async fn list(
             continue;
         };
         let items = if found.item.kind == accordion_core::storage::ItemKind::Folder {
-            documents_in(&state.storage, found.item.id).await?
-        } else if is_document(&state.storage, &found.item).await? {
+            documents_in(&state, found.item.id).await?
+        } else if is_document(&state, &found.item).await? {
             vec![found.item]
         } else {
             Vec::new()

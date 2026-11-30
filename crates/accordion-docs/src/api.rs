@@ -159,25 +159,37 @@ fn access_name(access: Access) -> &'static str {
 }
 
 /// Whether `item` is a document: an HTML file that starts with Docs'
-/// marker. Only the start of the file is read.
-async fn is_document(storage: &Storage, item: &Item) -> Result<bool, Error> {
+/// marker, or one that did when Docs last saw it ([`crate::known`]). Only
+/// the start of the file is read.
+async fn is_document(state: &DocsState, item: &Item) -> Result<bool, Error> {
     let ItemKind::File { blob, .. } = &item.kind else {
         return Ok(false);
     };
     if !item.name.to_ascii_lowercase().ends_with(".html") {
         return Ok(false);
     }
-    let file = storage.open_contents(blob.hash).await?;
+    if state.known.knows(item.id) {
+        return Ok(true);
+    }
+    let file = state.storage.open_contents(blob.hash).await?;
     let mut start = Vec::with_capacity(html::MARKER.len());
     file.take(html::MARKER.len() as u64)
         .read_to_end(&mut start)
         .await
         .map_err(Error::Io)?;
-    Ok(html::is_document(&start))
+    if !html::is_document(&start) {
+        return Ok(false);
+    }
+    if let Err(err) = state.known.remember(item.id).await {
+        // It's still a document while it has the marker.
+        tracing::warn!(item = %item.id, %err, "couldn't remember a document");
+    }
+    Ok(true)
 }
 
 /// Every document under `folder`, depth first.
-async fn documents_in(storage: &Storage, folder: ItemId) -> Result<Vec<Item>, Error> {
+async fn documents_in(state: &DocsState, folder: ItemId) -> Result<Vec<Item>, Error> {
+    let storage = &state.storage;
     let mut found = Vec::new();
     let mut waiting = vec![folder];
     while let Some(folder) = waiting.pop() {
@@ -185,7 +197,7 @@ async fn documents_in(storage: &Storage, folder: ItemId) -> Result<Vec<Item>, Er
             match child.kind {
                 ItemKind::Folder => waiting.push(child.id),
                 ItemKind::File { .. } => {
-                    if is_document(storage, &child).await? {
+                    if is_document(state, &child).await? {
                         found.push(child);
                     }
                 }
@@ -203,7 +215,7 @@ async fn list(
 ) -> Result<Json<ListView>, ApiError> {
     let user = me.user.id;
     let top = state.storage.place_folder(user, PLACE.id).await?;
-    let mut documents: Vec<DocumentView> = documents_in(&state.storage, top)
+    let mut documents: Vec<DocumentView> = documents_in(&state, top)
         .await?
         .into_iter()
         .map(|item| DocumentView::new(&state, item, "owner", None))
@@ -214,9 +226,9 @@ async fn list(
     for shared in state.storage.shared_with(user).await? {
         let access = access_name(Access::from(shared.share.level));
         let items = match shared.item.kind {
-            ItemKind::Folder => documents_in(&state.storage, shared.item.id).await?,
+            ItemKind::Folder => documents_in(&state, shared.item.id).await?,
             ItemKind::File { .. } => {
-                if is_document(&state.storage, &shared.item).await? {
+                if is_document(&state, &shared.item).await? {
                     vec![shared.item]
                 } else {
                     Vec::new()
@@ -762,7 +774,7 @@ async fn reach(state: &DocsState, me: &SignedIn, id: ItemId) -> Result<(Item, Ac
         .item(id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    if !state.storage.outside_trash(id).await? || !is_document(&state.storage, &item).await? {
+    if !state.storage.outside_trash(id).await? || !is_document(state, &item).await? {
         return Err(ApiError::not_found());
     }
     Ok((item, access))

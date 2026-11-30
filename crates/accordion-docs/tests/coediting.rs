@@ -8,94 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use accordion_core::storage::ShareLevel;
-use accordion_docs::html;
-use accordion_docs::model::{Block, Para};
+use accordion_docs::model::Block;
 use accordion_docs::yjs;
 use yrs::types::Attrs;
-use yrs::types::text::YChange;
-use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Doc, OffsetKind, Options, Out, ReadTxn, Text, Transact, Update, XmlElementPrelim,
-    XmlFragment, XmlOut, XmlTextPrelim, XmlTextRef,
+    Any, Doc, Text, Transact, XmlElementPrelim, XmlFragment, XmlOut, XmlTextPrelim, XmlTextRef,
 };
 
 mod common;
 
 use common::live::*;
 use common::*;
-
-async fn share(server: &Server, id: &str, with: &Person, level: ShareLevel) {
-    server
-        .as_person(&server.alex)
-        .share(id.parse().unwrap(), with.id, level, server.alex.id)
-        .await
-        .unwrap();
-}
-
-async fn file_blocks(server: &Server, id: &str) -> Vec<Block> {
-    html::read(server.file_text(id).await.as_bytes())
-}
-
-/// The document a new one starts as.
-fn blank() -> Vec<Block> {
-    vec![Block::Paragraph(Para::default(), Vec::new())]
-}
-
-/// Takes in what the server sends until every copy is the same, and
-/// returns it.
-async fn settle(browsers: &mut [&mut Browser]) -> Vec<Block> {
-    for _ in 0..15 {
-        for browser in browsers.iter_mut() {
-            browser.take_in().await;
-        }
-        let first = browsers[0].blocks();
-        if browsers.iter().all(|browser| browser.blocks() == first) {
-            return first;
-        }
-    }
-    for browser in browsers.iter() {
-        assert_eq!(browser.blocks(), browsers[0].blocks());
-    }
-    unreachable!()
-}
-
-/// Checks that the file Docs saved is the document: its body, and the
-/// co-editing state in its data block.
-async fn assert_file_is(server: &Server, id: &str, blocks: &[Block]) {
-    let text = server.file_text(id).await;
-    assert_eq!(html::read(text.as_bytes()), blocks, "the file's body");
-    let state = html::state_in(text.as_bytes()).expect("a state");
-    let doc = Doc::with_options(Options {
-        offset_kind: OffsetKind::Bytes,
-        ..Options::default()
-    });
-    doc.transact_mut()
-        .apply_update(Update::decode_v1(&state).unwrap())
-        .unwrap();
-    let fragment = doc.get_or_insert_xml_fragment(yjs::FRAGMENT);
-    assert_eq!(
-        yjs::read(&doc.transact(), &fragment),
-        blocks,
-        "the file's state"
-    );
-}
-
-/// The text of a run, without its marks.
-fn plain<T: ReadTxn>(txn: &T, text: &XmlTextRef) -> String {
-    text.diff(txn, YChange::identity)
-        .into_iter()
-        .filter_map(|chunk| match chunk.insert {
-            Out::Any(Any::String(text)) => Some(text.to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Where the `nth` character of `text` starts, in UTF-16 code units, as the
-/// editor counts.
-fn utf16_at(text: &str, nth: usize) -> u32 {
-    text.chars().take(nth).map(|c| c.len_utf16() as u32).sum()
-}
 
 fn mark(name: &str) -> Attrs {
     HashMap::from([(name.into(), Any::Map(Arc::default()))])
