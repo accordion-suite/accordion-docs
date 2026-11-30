@@ -545,6 +545,11 @@ fn marks(attributes: Option<&Attrs>) -> Marks {
     let Some(attributes) = attributes else {
         return marks;
     };
+    // In name order, so a run whose marks clash, such as superscript and
+    // subscript or two links, which only a broken or hostile editor sends,
+    // reads the same way each time and saves the same file.
+    let mut attributes: Vec<_> = attributes.iter().collect();
+    attributes.sort_unstable_by(|a, b| a.0.cmp(b.0));
     for (name, value) in attributes {
         if matches!(value, Any::Null | Any::Undefined) {
             continue;
