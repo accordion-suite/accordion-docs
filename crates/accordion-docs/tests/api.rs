@@ -1207,7 +1207,10 @@ mod live {
 
         // The browser joins with what it has, and nothing comes in twice.
         let socket = connect(address, &server.alex, &id).await.unwrap();
-        let mut alex = Browser { doc: draft, socket };
+        let mut alex = Browser {
+            doc: draft,
+            socket: Some(socket),
+        };
         let step1 = YMessage::Sync(SyncMessage::SyncStep1(alex.doc.transact().state_vector()));
         alex.send(step1).await;
         alex.take_in().await;

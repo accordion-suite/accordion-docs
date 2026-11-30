@@ -10,7 +10,7 @@ use std::time::Duration;
 use accordion_core::coedit::{CoEditing, Timing};
 use accordion_core::db::Database;
 use accordion_core::events::{Actor, Events, Via};
-use accordion_core::identity::{AuthMethod, Client, Identity, NewUser};
+use accordion_core::identity::{AuthMethod, Client, Identity, NewUser, Session};
 use accordion_core::live::Live;
 use accordion_core::storage::Storage;
 use accordion_core::takeout::{self, Imports, Takeout};
@@ -36,10 +36,21 @@ pub const QUICK: Timing = Timing {
     check_access_after: Duration::from_millis(50),
 };
 
+/// Saves only when everyone leaves or the server stops, so tests can
+/// restart the server with edits not yet saved.
+pub const SLOW: Timing = Timing {
+    save_after: Duration::from_secs(600),
+    save_at_least_every: Duration::from_secs(600),
+    check_access_after: Duration::from_millis(50),
+};
+
 pub struct Server {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     _stop: watch::Sender<bool>,
+    db: Database,
+    timing: Timing,
     pub router: Router,
+    pub coediting: CoEditing,
     pub storage: Storage,
     pub thumbnails: Thumbnails,
     pub events: Events,
@@ -52,17 +63,28 @@ pub struct Server {
 pub struct Person {
     pub id: UserId,
     pub bearer: String,
+    pub session: Session,
+}
+
+/// Docs started on a server's data, with a co-editing service of its own.
+pub struct Started {
+    _stop: watch::Sender<bool>,
+    pub router: Router,
+    pub coediting: CoEditing,
 }
 
 pub async fn start() -> Server {
+    start_with(QUICK).await
+}
+
+pub async fn start_with(timing: Timing) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("accordion.db")).unwrap();
     let identity = Identity::new(db.clone()).await.unwrap();
     let storage = Storage::open(db.clone(), identity.clone(), &dir.path().join("storage"))
         .await
         .unwrap();
-    // Pictures people add are shrunk in the sandbox. Docs never reads text
-    // with programs or transcribes, so those point nowhere.
+    // Pictures people add are shrunk in the sandbox.
     let thumbnails = Thumbnails::open(
         db.clone(),
         storage.clone(),
@@ -71,46 +93,21 @@ pub async fn start() -> Server {
     )
     .await
     .unwrap();
-    let texts = Texts::open(
-        db.clone(),
-        storage.clone(),
-        thumbnails.clone(),
-        dir.path(),
-        texts::Tools::installed("/nonexistent"),
-    )
-    .await
-    .unwrap();
     let events = Events::open(db.clone()).await.unwrap();
-    // Docs imports nothing from Google Takeout.
-    let takeout = Imports::open(
-        db.clone(),
-        storage.clone(),
-        events.clone(),
-        Takeout::new(takeout::Tools::installed("/nonexistent"), dir.path()),
+    let started = start_docs(
+        dir.path(),
+        &db,
+        &identity,
+        &storage,
+        &thumbnails,
+        &events,
+        timing,
     )
-    .await
-    .unwrap();
-    let services = Services {
-        db: db.clone(),
-        coediting: CoEditing::open(db.clone(), storage.clone(), identity.clone(), QUICK)
-            .await
-            .unwrap(),
-        identity: identity.clone(),
-        storage: storage.clone(),
-        events: events.clone(),
-        thumbnails: thumbnails.clone(),
-        texts,
-        transcripts: Transcripts::canned(db.clone(), storage.clone(), dir.path(), |_| None)
-            .await
-            .unwrap(),
-        live: Live::new(db, &identity),
-        link_origin: watch::channel(None).1,
-        takeout,
-    };
-    let (stop, stopping) = watch::channel(false);
-    let started = Docs.start(services, Stopping::new(stopping)).await.unwrap();
+    .await;
     Server {
-        router: Router::new().nest("/api/docs", started.routes.api.unwrap()),
+        router: started.router,
+        coediting: started.coediting,
+        _stop: started._stop,
         alex: person(&identity, "alex", "Alex Kim", Role::Owner).await,
         sam: person(&identity, "sam", "Sam Kim", Role::User).await,
         dana: person(&identity, "dana", "Dana Lee", Role::User).await,
@@ -118,8 +115,84 @@ pub async fn start() -> Server {
         identity: identity.clone(),
         storage,
         thumbnails,
-        _dir: dir,
+        db,
+        timing,
+        dir,
+    }
+}
+
+/// Docs started on `db`, the way the server starts it.
+async fn start_docs(
+    dir: &std::path::Path,
+    db: &Database,
+    identity: &Identity,
+    storage: &Storage,
+    thumbnails: &Thumbnails,
+    events: &Events,
+    timing: Timing,
+) -> Started {
+    // Docs never reads text with programs or transcribes, and imports
+    // nothing from Google Takeout, so those point nowhere.
+    let texts = Texts::open(
+        db.clone(),
+        storage.clone(),
+        thumbnails.clone(),
+        dir,
+        texts::Tools::installed("/nonexistent"),
+    )
+    .await
+    .unwrap();
+    let takeout = Imports::open(
+        db.clone(),
+        storage.clone(),
+        events.clone(),
+        Takeout::new(takeout::Tools::installed("/nonexistent"), dir),
+    )
+    .await
+    .unwrap();
+    let coediting = CoEditing::open(db.clone(), storage.clone(), identity.clone(), timing)
+        .await
+        .unwrap();
+    let services = Services {
+        db: db.clone(),
+        coediting: coediting.clone(),
+        identity: identity.clone(),
+        storage: storage.clone(),
+        events: events.clone(),
+        thumbnails: thumbnails.clone(),
+        texts,
+        transcripts: Transcripts::canned(db.clone(), storage.clone(), dir, |_| None)
+            .await
+            .unwrap(),
+        live: Live::new(db.clone(), identity),
+        link_origin: watch::channel(None).1,
+        takeout,
+    };
+    let (stop, stopping) = watch::channel(false);
+    let started = Docs.start(services, Stopping::new(stopping)).await.unwrap();
+    Started {
         _stop: stop,
+        router: Router::new().nest("/api/docs", started.routes.api.unwrap()),
+        coediting,
+    }
+}
+
+impl Server {
+    /// Docs started again on the same data, as after the server restarts
+    /// or crashes. This one keeps running: stop its co-editing service
+    /// first for a restart, or leave it for a crash, whose rooms never
+    /// save again.
+    pub async fn restarted(&self) -> Started {
+        start_docs(
+            self.dir.path(),
+            &self.db,
+            &self.identity,
+            &self.storage,
+            &self.thumbnails,
+            &self.events,
+            self.timing,
+        )
+        .await
     }
 }
 
@@ -133,13 +206,14 @@ pub async fn person(identity: &Identity, username: &str, name: &str, role: Role)
         })
         .await
         .unwrap();
-    let (token, _) = identity
+    let (token, session) = identity
         .create_session(user.id, Client::App, "Laptop", AuthMethod::Password)
         .await
         .unwrap();
     Person {
         id: user.id,
         bearer: format!("Bearer {}", token.as_str()),
+        session,
     }
 }
 
@@ -263,4 +337,24 @@ pub fn paragraph(text: &str) -> Block {
         Para::default(),
         vec![Inline::Text(text.into(), Marks::default())],
     )
+}
+
+/// A small, steady random number source, so a failure happens again.
+pub struct XorShift(pub u64);
+
+impl XorShift {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
 }

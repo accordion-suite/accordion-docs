@@ -457,6 +457,7 @@ async fn every_address_needs_signing_in() {
     let signed_out = Person {
         id: server.alex.id,
         bearer: "Bearer not-a-session".into(),
+        session: server.alex.session.clone(),
     };
     for case in cases() {
         let (path, body) = (case.request)(&f);

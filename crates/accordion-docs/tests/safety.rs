@@ -777,26 +777,6 @@ async fn a_hostile_state_in_a_file_opens_safely() {
     assert_safe(&text, "the saved file");
 }
 
-/// A small, steady random number source, so a failure happens again.
-struct XorShift(u64);
-
-impl XorShift {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        &items[self.below(items.len())]
-    }
-}
-
 const TAGS: &[&str] = &[
     "paragraph",
     "heading",
