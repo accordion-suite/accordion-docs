@@ -2138,12 +2138,104 @@ async fn templates_come_from_docs_and_from_templates_folders() {
 }
 
 #[tokio::test]
+async fn templates_used_come_first_on_the_home_row() {
+    let server = &start().await;
+    let alex = &server.alex;
+    let make = |template: Value| async move {
+        let (status, made) = server
+            .api(
+                alex,
+                "POST",
+                "/documents",
+                Some(json!({ "template": template })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        made["id"].as_str().unwrap().to_owned()
+    };
+    let recent = || async {
+        let (status, gallery) = server.api(alex, "GET", "/templates", None).await;
+        assert_eq!(status, StatusCode::OK, "{gallery}");
+        gallery["recent"].clone()
+    };
+    assert_eq!(recent().await, json!([]));
+
+    // Newest first, each once.
+    make(json!({ "built_in": "recipe" })).await;
+    make(json!({ "built_in": "letter" })).await;
+    assert_eq!(
+        recent().await,
+        json!([{ "built_in": "letter" }, { "built_in": "recipe" }])
+    );
+    make(json!({ "built_in": "recipe" })).await;
+    assert_eq!(
+        recent().await,
+        json!([{ "built_in": "recipe" }, { "built_in": "letter" }])
+    );
+
+    // A template Docs doesn't have still makes the document, but isn't kept.
+    make(json!({ "built_in": "nope" })).await;
+    assert_eq!(recent().await[0], json!({ "built_in": "recipe" }));
+
+    // A template of the person's own comes with its details; a document
+    // that isn't a template is left out.
+    let plain = server.new_document(alex).await;
+    let (status, template) = server
+        .api(
+            alex,
+            "POST",
+            &format!("/documents/{plain}/template"),
+            Some(json!({ "name": "Weekly plan" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_owned();
+    make(json!({ "document": template_id })).await;
+    make(json!({ "document": plain })).await;
+    let found = recent().await;
+    assert_eq!(found.as_array().unwrap().len(), 3, "{found}");
+    assert_eq!(found[0]["document"]["name"], "Weekly plan.html");
+    assert_eq!(found[1], json!({ "built_in": "recipe" }));
+
+    // Each person has their own.
+    let (_, sams) = server.api(&server.sam, "GET", "/templates", None).await;
+    assert_eq!(sams["recent"], json!([]));
+}
+
+#[tokio::test]
+async fn templates_can_be_hidden_from_the_home_screen() {
+    let server = start().await;
+    let alex = &server.alex;
+    let page = json!({ "size": "a5", "landscape": false, "margins": [72.0, 72.0, 72.0, 72.0] });
+    server
+        .api(alex, "PUT", "/settings", Some(json!({ "page": page })))
+        .await;
+    // Each setting changes on its own.
+    let (status, settings) = server
+        .api(
+            alex,
+            "PUT",
+            "/settings",
+            Some(json!({ "show_templates": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert_eq!(settings, json!({ "page": page, "show_templates": false }));
+    let (_, settings) = server
+        .api(alex, "PUT", "/settings", Some(json!({ "page": null })))
+        .await;
+    assert_eq!(settings, json!({ "page": null, "show_templates": false }));
+    let (_, sams) = server.api(&server.sam, "GET", "/settings", None).await;
+    assert_eq!(sams["show_templates"], true);
+}
+
+#[tokio::test]
 async fn new_documents_start_on_the_persons_default_page() {
     let server = start().await;
     let alex = &server.alex;
     let (status, settings) = server.api(alex, "GET", "/settings", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(settings, json!({ "page": null }));
+    assert_eq!(settings, json!({ "page": null, "show_templates": true }));
     let page = json!({ "size": "a5", "landscape": true, "margins": [36.0, 36.0, 36.0, 36.0] });
     let (status, settings) = server
         .api(alex, "PUT", "/settings", Some(json!({ "page": page })))

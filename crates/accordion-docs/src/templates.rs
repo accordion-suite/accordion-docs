@@ -152,6 +152,21 @@ impl From<PageSetup> for PageView {
     }
 }
 
+/// A template someone started a document from, as **Start a new
+/// document** on Docs' home lists them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Used {
+    /// One of Docs' own, by its ID.
+    BuiltIn(String),
+    /// A document in someone's **Templates** folder.
+    Document(ItemId),
+}
+
+/// How many recent templates Docs keeps for each person: more than the
+/// home row shows, so one that's gone leaves others to take its place.
+const RECENT: usize = 10;
+
 /// Each person's Docs settings.
 #[derive(Clone)]
 pub(crate) struct Settings {
@@ -184,6 +199,79 @@ impl Settings {
             .map(PageSetup::from))
     }
 
+    /// Whether Docs' home shows **Start a new document** for `user`, as
+    /// Google Docs' **Display recent templates on home screens**.
+    pub async fn show_templates(&self, user: UserId) -> Result<bool, db::Error> {
+        let shown: Option<bool> = self
+            .db
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT show_templates FROM docs_settings WHERE user = ?1",
+                    [user.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        Ok(shown.unwrap_or(true))
+    }
+
+    pub async fn set_show_templates(&self, user: UserId, show: bool) -> Result<(), db::Error> {
+        self.db
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO docs_settings (user, show_templates) VALUES (?1, ?2)
+                     ON CONFLICT (user) DO UPDATE SET show_templates = excluded.show_templates",
+                    (user.to_string(), show),
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// The templates `user` started documents from, newest first.
+    pub async fn recent(&self, user: UserId) -> Result<Vec<Used>, db::Error> {
+        let text: Option<String> = self
+            .db
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT recent_templates FROM docs_settings WHERE user = ?1",
+                    [user.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        Ok(text.map(|text| read_recent(&text)).unwrap_or_default())
+    }
+
+    /// Notes that `user` started a document from `template`, which moves it
+    /// to the front of their recent templates.
+    pub async fn used(&self, user: UserId, template: Used) -> Result<(), db::Error> {
+        self.db
+            .write(move |tx| {
+                let text: Option<String> = tx
+                    .query_row(
+                        "SELECT recent_templates FROM docs_settings WHERE user = ?1",
+                        [user.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let mut recent = text.map(|text| read_recent(&text)).unwrap_or_default();
+                recent.retain(|other| *other != template);
+                recent.insert(0, template);
+                recent.truncate(RECENT);
+                let text = serde_json::to_string(&recent).expect("templates always write");
+                tx.execute(
+                    "INSERT INTO docs_settings (user, recent_templates) VALUES (?1, ?2)
+                     ON CONFLICT (user) DO UPDATE SET recent_templates = excluded.recent_templates",
+                    (user.to_string(), text),
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Sets the page `user`'s new documents start with, or with `None`, goes
     /// back to the paper of the browser's region.
     pub async fn set_page(&self, user: UserId, page: Option<PageSetup>) -> Result<(), db::Error> {
@@ -200,6 +288,15 @@ impl Settings {
             })
             .await
     }
+}
+
+/// The recent templates in `text`, leaving out any it can't read.
+fn read_recent(text: &str) -> Vec<Used> {
+    serde_json::from_str::<Vec<serde_json::Value>>(text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|used| serde_json::from_value(used).ok())
+        .collect()
 }
 
 #[cfg(test)]

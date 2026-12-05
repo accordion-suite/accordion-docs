@@ -17,7 +17,7 @@ use super::{
     DocumentView, access_name, copy_stem, create_numbered, current_contents, documents_in,
     is_document, reach,
 };
-use crate::templates::{self, BUILT_IN, PageView};
+use crate::templates::{self, BUILT_IN, PageView, Used};
 use crate::{DocsState, format};
 
 #[derive(Serialize)]
@@ -31,6 +31,16 @@ pub(super) struct TemplatesView {
     /// Templates others shared with the person: documents in their
     /// owners' **Templates** folders. By owner, then name.
     shared: Vec<DocumentView>,
+    /// The templates the person started documents from, newest first,
+    /// leaving out ones they can no longer use.
+    recent: Vec<RecentView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecentView {
+    BuiltIn(&'static str),
+    Document(DocumentView),
 }
 
 #[derive(Serialize)]
@@ -115,6 +125,25 @@ pub(super) async fn list(
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
 
+    let recent = state
+        .settings
+        .recent(user)
+        .await
+        .map_err(settings_problem)?
+        .into_iter()
+        .filter_map(|used| match used {
+            Used::BuiltIn(id) => {
+                templates::built_in(&id).map(|found| RecentView::BuiltIn(found.id))
+            }
+            Used::Document(id) => yours
+                .iter()
+                .chain(&shared)
+                .find(|template| template.id == id)
+                .cloned()
+                .map(RecentView::Document),
+        })
+        .collect();
+
     Ok(Json(TemplatesView {
         built_in: BUILT_IN
             .iter()
@@ -126,6 +155,7 @@ pub(super) async fn list(
         folder,
         yours,
         shared,
+        recent,
     }))
 }
 
@@ -218,12 +248,32 @@ pub(super) async fn save(
     ))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 pub(super) struct SettingsView {
     /// The page new documents start with, or `null` for the paper of the
     /// browser's region with 1-inch margins.
     page: Option<PageView>,
+    /// Whether Docs' home shows **Start a new document**.
+    show_templates: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChangeSettings {
+    /// The page new documents start with, or `null` for the paper of the
+    /// browser's region. Left as it is when not given.
+    #[serde(default, deserialize_with = "given")]
+    page: Option<Option<PageView>>,
+    show_templates: Option<bool>,
+}
+
+/// Tells a field given as `null` from one not given at all.
+fn given<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// `GET /settings`: the person's Docs settings.
@@ -231,32 +281,47 @@ pub(super) async fn settings(
     State(state): State<DocsState>,
     Authenticated(me): Authenticated,
 ) -> Result<Json<SettingsView>, ApiError> {
-    let page = state
-        .settings
-        .page(me.user.id)
-        .await
-        .map_err(settings_problem)?;
-    Ok(Json(SettingsView {
-        page: page.map(PageView::from),
-    }))
+    Ok(Json(settings_view(&state, me.user.id).await?))
 }
 
-/// `PUT /settings`: changes the person's Docs settings. Margins that don't
-/// fit the paper are made to fit, as **Page setup** does.
+async fn settings_view(state: &DocsState, user: UserId) -> Result<SettingsView, ApiError> {
+    let page = state.settings.page(user).await.map_err(settings_problem)?;
+    let show_templates = state
+        .settings
+        .show_templates(user)
+        .await
+        .map_err(settings_problem)?;
+    Ok(SettingsView {
+        page: page.map(PageView::from),
+        show_templates,
+    })
+}
+
+/// `PUT /settings`: changes the person's Docs settings, leaving out any
+/// not given. Margins that don't fit the paper are made to fit, as **Page
+/// setup** does.
 pub(super) async fn change_settings(
     State(state): State<DocsState>,
     Authenticated(me): Authenticated,
-    Json(request): Json<SettingsView>,
+    Json(request): Json<ChangeSettings>,
 ) -> Result<Json<SettingsView>, ApiError> {
-    let page = request.page.map(crate::model::PageSetup::from);
-    state
-        .settings
-        .set_page(me.user.id, page)
-        .await
-        .map_err(settings_problem)?;
-    Ok(Json(SettingsView {
-        page: page.map(PageView::from),
-    }))
+    let user = me.user.id;
+    if let Some(page) = request.page {
+        let page = page.map(crate::model::PageSetup::from);
+        state
+            .settings
+            .set_page(user, page)
+            .await
+            .map_err(settings_problem)?;
+    }
+    if let Some(show) = request.show_templates {
+        state
+            .settings
+            .set_show_templates(user, show)
+            .await
+            .map_err(settings_problem)?;
+    }
+    Ok(Json(settings_view(&state, user).await?))
 }
 
 pub(super) fn settings_problem(err: accordion_core::db::Error) -> ApiError {

@@ -58,4 +58,14 @@ CREATE TABLE docs_documents (
 ) STRICT;
 ",
     },
+    Migration {
+        version: 5,
+        name: "Keep each person's recent templates",
+        sql: "
+-- Whether Docs' home shows Start a new document, and the templates the
+-- person started documents from, newest first, as JSON.
+ALTER TABLE docs_settings ADD COLUMN show_templates INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE docs_settings ADD COLUMN recent_templates TEXT NOT NULL DEFAULT '[]';
+",
+    },
 ];

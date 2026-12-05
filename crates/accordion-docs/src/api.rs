@@ -29,6 +29,7 @@ use crate::import::{self, Lost, Report};
 use crate::model;
 use crate::model::{PageSetup, PageSize};
 use crate::picture::{self, Picture, Pictures};
+use crate::templates::Used;
 use crate::{DocsState, PLACE, docx, html, markdown, odt};
 
 mod comments;
@@ -95,7 +96,7 @@ pub(crate) fn routes(state: DocsState) -> Router {
 const NEW_NAME: &str = "Untitled document";
 
 /// A document, as the web app lists it.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct DocumentView {
     id: ItemId,
     /// The file's name, with `.html`.
@@ -278,6 +279,9 @@ struct NewDocument {
     /// in it changes, so a document opened and left blank leaves nothing
     /// behind.
     state: Option<String>,
+    /// The template it started from, which goes to the front of the
+    /// person's recent templates.
+    template: Option<Used>,
 }
 
 /// `POST /documents`: a new, empty document, named "Untitled document",
@@ -349,6 +353,17 @@ async fn create(
                 "This folder has too many documents with that name. Rename some, then try again.",
             )
         })?;
+    if let Some(template) = request.template {
+        let known = match &template {
+            Used::BuiltIn(id) => crate::templates::built_in(id).is_some(),
+            Used::Document(_) => true,
+        };
+        // The document is made either way, so a failure here only costs
+        // the template its place on the home row.
+        if known && let Err(err) = state.settings.used(user, template).await {
+            tracing::warn!("couldn't note a recent template: {err}");
+        }
+    }
     Ok((
         StatusCode::CREATED,
         Json(DocumentView::new(&state, item, "owner", None)),
