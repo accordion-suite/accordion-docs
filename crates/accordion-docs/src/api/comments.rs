@@ -91,7 +91,7 @@ fn can_delete(comment: &Comment, user: UserId, access: Access) -> bool {
 fn cant_comment() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
-        "You can view this document but not comment on it. Ask its owner to let you comment.",
+        "You can only view this document. Ask its owner to let you comment.",
     )
 }
 
@@ -318,7 +318,7 @@ async fn mentions_in(
         let Some(found) = found else {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
-                "Someone you mentioned no longer has an account here. Take out their name, then try again.",
+                "Someone you mentioned no longer has an account. Remove their name, then try again.",
             ));
         };
         if !text.contains(&format!("@{}", found.display_name)) {
@@ -478,7 +478,7 @@ pub(super) async fn start(
     if !comments::is_anchor(&request.start) || !comments::is_anchor(&request.end) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "Docs couldn't tell which text this comment is about. Select the text again, then try again.",
+            "Docs couldn't tell which text this comment is about. Select the text again.",
         ));
     }
     let quote = comments::shortened(
@@ -504,7 +504,7 @@ pub(super) async fn start(
             if threads.len() >= MAX_THREADS {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
-                    "This document has as many comments as it can hold. Delete some, then try again.",
+                    "This document has too many comments. Delete some, then try again.",
                 ));
             }
             threads.push(thread);
@@ -560,7 +560,7 @@ pub(super) async fn reply(
             if found.comments.len() >= MAX_COMMENTS {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
-                    "This comment has as many replies as it can hold. Start a new comment instead.",
+                    "This comment has too many replies. Start a new comment instead.",
                 ));
             }
             let before = found.clone();

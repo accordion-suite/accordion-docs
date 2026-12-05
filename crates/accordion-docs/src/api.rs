@@ -575,7 +575,8 @@ async fn import(
             Err(ConvertError::NotInstalled) => {
                 return Err(ApiError::new(
                     StatusCode::NOT_IMPLEMENTED,
-                    "Docs needs LibreOffice on the server to open this kind of file, and it isn't installed. Ask your admin to install it, or save the file as a .docx file in Word and open that.",
+                    "Opening this kind of file needs LibreOffice on the server. Ask your admin to \
+                     install it, or save the file as .docx in Word.",
                 ));
             }
             Err(ConvertError::Failed(why)) => {
@@ -677,7 +678,7 @@ async fn import(
     if file.len() as u64 > MAX_FILE {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "This file's pictures are too large for one document. A document can be at most 50 MB.",
+            "This file's pictures are too large. A document can be at most 50 MB.",
         ));
     }
 
@@ -750,7 +751,7 @@ async fn import(
 fn unreadable_file() -> ApiError {
     ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "Docs couldn't read this file. It may be damaged, or not the kind of file its name says.",
+        "Docs couldn't read this file. It may be damaged.",
     )
 }
 
@@ -911,7 +912,7 @@ async fn add_image(
     if access < Access::Editor {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "You can view this document but not change it. Ask its owner to make you an editor.",
+            "You can only view this document. Ask its owner to make you an editor.",
         ));
     }
     if body.is_empty() {
@@ -952,8 +953,7 @@ async fn add_image(
     if size + picture.contents.len() as u64 / 3 * 4 > MAX_FILE {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "This document has no room for another picture. A document can be at most 50 MB. \
-             Make a new document for more pictures.",
+            "This document has no room for another picture. Documents can be up to 50 MB.",
         ));
     }
     state

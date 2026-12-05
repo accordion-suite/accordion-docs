@@ -209,7 +209,7 @@ pub(super) async fn save(
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::CONFLICT,
-                "Your Templates folder already has too many templates with that name. Choose another name, then try again.",
+                "Your Templates folder has too many templates with that name. Choose another name.",
             )
         })?;
     Ok((
