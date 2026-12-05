@@ -64,6 +64,10 @@ struct CommentView {
     id: String,
     /// The author's name, as it is now if they're on this server.
     name: String,
+    /// The author's account, for their picture (decision 37). A file from
+    /// another server can name one this server doesn't have, which then has
+    /// no picture.
+    author: Option<UserId>,
     /// Whether the person wrote it, and so can change it.
     mine: bool,
     /// Whether the person can delete it.
@@ -208,6 +212,7 @@ async fn view(
             comments.push(CommentView {
                 id: comment.id.clone(),
                 name: names.of(state, comment.author, &comment.name).await,
+                author: comment.author,
                 mine: comment.author == Some(user),
                 can_delete: can_delete(comment, user, access),
                 text: comment.text.clone(),

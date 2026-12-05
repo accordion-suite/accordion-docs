@@ -744,6 +744,11 @@ async fn comments_are_kept_with_the_document_and_in_its_file() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(seen["can_comment"], false);
     assert_eq!(seen["threads"][0]["comments"][0]["mine"], false);
+    // With the author's account, so others see their picture.
+    assert_eq!(
+        seen["threads"][0]["comments"][0]["author"],
+        server.alex.id.to_string()
+    );
     let (status, _) = server
         .api(&server.sam, "POST", &comments, Some(new_thread("Mine")))
         .await;
