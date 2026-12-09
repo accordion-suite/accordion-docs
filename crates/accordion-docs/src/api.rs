@@ -104,7 +104,7 @@ struct DocumentView {
     /// The folder it's in.
     folder: Option<ItemId>,
     modified_at: String,
-    /// "owner", "editor", "commenter", or "viewer".
+    /// "owner", "manager", "editor", "commenter", or "viewer".
     access: &'static str,
     /// Who owns it, for a document someone shared.
     owner: Option<String>,
@@ -153,6 +153,7 @@ struct ListView {
 fn access_name(access: Access) -> &'static str {
     match access {
         Access::Owner => "owner",
+        Access::Manager => "manager",
         Access::Editor => "editor",
         Access::Commenter => "commenter",
         Access::Viewer => "viewer",
