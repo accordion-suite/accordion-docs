@@ -163,6 +163,24 @@ pub(crate) enum Used {
     Document(ItemId),
 }
 
+/// The most pack fonts a person keeps in their font menu.
+pub(crate) const MY_FONTS: usize = 200;
+
+/// The pack fonts named, by their own names, once each, up to
+/// [`MY_FONTS`].
+fn my_fonts<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+    let mut fonts: Vec<&'static str> = Vec::new();
+    for name in names {
+        if let Some(font) = crate::font_pack::named(name)
+            && !fonts.contains(&font.font.name)
+            && fonts.len() < MY_FONTS
+        {
+            fonts.push(font.font.name);
+        }
+    }
+    fonts
+}
+
 /// How many recent templates Docs keeps for each person: more than the
 /// home row shows, so one that's gone leaves others to take its place.
 const RECENT: usize = 10;
@@ -223,6 +241,43 @@ impl Settings {
                     "INSERT INTO docs_settings (user, show_templates) VALUES (?1, ?2)
                      ON CONFLICT (user) DO UPDATE SET show_templates = excluded.show_templates",
                     (user.to_string(), show),
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// The font pack's fonts `user` added to their font menu, in the
+    /// order they added them. Fonts a later pack dropped are left out.
+    pub async fn fonts(&self, user: UserId) -> Result<Vec<&'static str>, db::Error> {
+        let text: Option<String> = self
+            .db
+            .read(move |conn| {
+                conn.query_row(
+                    "SELECT fonts FROM docs_settings WHERE user = ?1",
+                    [user.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        let names: Vec<String> = text
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Ok(my_fonts(names.iter().map(String::as_str)))
+    }
+
+    /// Keeps the font pack's fonts in `user`'s font menu: the names given
+    /// that are pack fonts, once each, up to [`MY_FONTS`].
+    pub async fn set_fonts(&self, user: UserId, names: &[String]) -> Result<(), db::Error> {
+        let text = serde_json::to_string(&my_fonts(names.iter().map(String::as_str)))
+            .expect("names as JSON");
+        self.db
+            .write(move |tx| {
+                tx.execute(
+                    "INSERT INTO docs_settings (user, fonts) VALUES (?1, ?2)
+                     ON CONFLICT (user) DO UPDATE SET fonts = excluded.fonts",
+                    (user.to_string(), text),
                 )?;
                 Ok(())
             })

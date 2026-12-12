@@ -255,6 +255,8 @@ pub(super) struct SettingsView {
     page: Option<PageView>,
     /// Whether Docs' home shows **Start a new document**.
     show_templates: bool,
+    /// The font pack's fonts in the person's font menu (decision 43).
+    fonts: Vec<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +267,9 @@ pub(super) struct ChangeSettings {
     #[serde(default, deserialize_with = "given")]
     page: Option<Option<PageView>>,
     show_templates: Option<bool>,
+    /// The font pack's fonts for the person's font menu, in place of the
+    /// ones before. Names that aren't pack fonts are left out.
+    fonts: Option<Vec<String>>,
 }
 
 /// Tells a field given as `null` from one not given at all.
@@ -291,9 +296,11 @@ async fn settings_view(state: &DocsState, user: UserId) -> Result<SettingsView, 
         .show_templates(user)
         .await
         .map_err(settings_problem)?;
+    let fonts = state.settings.fonts(user).await.map_err(settings_problem)?;
     Ok(SettingsView {
         page: page.map(PageView::from),
         show_templates,
+        fonts,
     })
 }
 
@@ -318,6 +325,13 @@ pub(super) async fn change_settings(
         state
             .settings
             .set_show_templates(user, show)
+            .await
+            .map_err(settings_problem)?;
+    }
+    if let Some(fonts) = request.fonts {
+        state
+            .settings
+            .set_fonts(user, &fonts)
             .await
             .map_err(settings_problem)?;
     }

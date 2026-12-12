@@ -6,7 +6,8 @@
 //! Docs has as it's read ([`resolve`]): one made to the same letter widths,
 //! such as Arimo for Arial, else one that looks like it, else one of its
 //! kind. The web app keeps the same list, stand-ins, and weights in
-//! `src/docs/fonts.ts`, and its editor says which fonts it replaced.
+//! `src/docs/fonts.ts`, and its editor says which fonts it replaced. Fonts
+//! in the font pack ([`crate::font_pack`]) count as fonts Docs has.
 
 /// A font Docs has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,17 @@ pub enum Kind {
     Monospace,
     Display,
     Handwriting,
+}
+
+/// A kind's name, as the web app's `FontKind` has it.
+pub fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::SansSerif => "sans-serif",
+        Kind::Serif => "serif",
+        Kind::Monospace => "monospace",
+        Kind::Display => "display",
+        Kind::Handwriting => "handwriting",
+    }
 }
 
 const ALL: &[u16] = &[100, 200, 300, 400, 500, 600, 700, 800, 900];
@@ -109,11 +121,14 @@ pub const DEFAULT: &str = "Arimo";
 /// The font for code: Cousine, with Courier New's letter widths.
 pub const CODE: &str = "Cousine";
 
-/// The font Docs has by this name, ignoring case.
+/// The font Docs has by this name, ignoring case: one of its own, or one
+/// in the font pack (decision 43), whether or not the pack is on, so a
+/// document keeps a pack font's name while the pack is off.
 pub fn named(name: &str) -> Option<&'static Font> {
     FONTS
         .iter()
         .find(|font| font.name.eq_ignore_ascii_case(name))
+        .or_else(|| crate::font_pack::named(name).map(|font| &font.font))
 }
 
 /// Fonts Docs doesn't have, in lowercase, the font Docs uses for each, and
@@ -137,7 +152,6 @@ const STAND_INS: &[(&str, &str, bool)] = &[
     ("verdana", "Noto Sans", false),
     ("tahoma", "Noto Sans", false),
     ("segoe ui", "Noto Sans", false),
-    ("dejavu sans", "Noto Sans", false),
     ("lucida grande", "Noto Sans", false),
     ("lucida sans unicode", "Noto Sans", false),
     ("trebuchet ms", "Source Sans 3", false),
@@ -480,6 +494,19 @@ mod tests {
         assert_eq!(shown_weight(Some(300), false), 300);
         assert_eq!(shown_weight(None, true), 700);
         assert_eq!(shown_weight(None, false), 400);
+    }
+
+    #[test]
+    fn pack_fonts_keep_their_names() {
+        // Whether or not the pack is on, as decision 43 chose.
+        let poppins = resolve("'Poppins', sans-serif");
+        assert_eq!(poppins.font.name, "Poppins");
+        assert_eq!(replacement("Poppins"), None);
+        let light = resolve("Poppins Light");
+        assert_eq!((light.font.name, light.weight), ("Poppins", Some(300)));
+        // A pack font named like a weight stays itself.
+        assert_eq!(resolve("Archivo Black").font.name, "Archivo Black");
+        assert_eq!(resolve("DejaVu Sans").font.name, "DejaVu Sans");
     }
 
     #[test]

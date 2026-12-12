@@ -26,6 +26,9 @@ enum Needs {
     /// Everyone, each with their own: their documents, their settings, and
     /// Docs' own templates.
     Own,
+    /// Admins only, such as the font pack's setting. Alex is the owner
+    /// here; everyone else is refused.
+    Admin,
 }
 
 /// What one case's request works on, made fresh for each person, so that
@@ -228,6 +231,22 @@ fn cases() -> Vec<Case> {
             |f| "/settings".into(),
             Some(json!({ "page": null }))
         ),
+        // The font pack's fonts are for everyone signed in, its setting
+        // for admins.
+        case!("GET", "/fonts", Own, |f| "/fonts".into()),
+        case!("GET", "/fonts/{id}/faces", Own, |f| "/fonts/poppins/faces"
+            .into()),
+        case!("GET", "/fonts/{id}/files/{part}/{file}", Own, |f| {
+            "/fonts/poppins/files/latin/latin-400-normal.woff2?v=1".into()
+        }),
+        case!("GET", "/font-pack", Admin, |f| "/font-pack".into()),
+        case!(
+            "PUT",
+            "/font-pack",
+            Admin,
+            |f| "/font-pack".into(),
+            Some(json!({ "parts": ["latin"] }))
+        ),
         // Opening a file with Docs needs only seeing the file.
         case!(
             "POST",
@@ -390,6 +409,7 @@ async fn upgrade(address: std::net::SocketAddr, person: &Person, path: &str) -> 
 #[tokio::test]
 async fn every_address_checks_access() {
     let server = start().await;
+    server.add_pack_font();
     let people = people(&server).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -427,6 +447,7 @@ async fn every_address_checks_access() {
             };
             let allowed = match (case.needs, has) {
                 (Needs::Own, _) => true,
+                (Needs::Admin, _) => name == "alex",
                 (_, None) => false,
                 (needs, Some(has)) => has >= needs,
             };
@@ -435,7 +456,7 @@ async fn every_address_checks_access() {
                     status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS,
                     "{label} as {name}: expected access, got {status}: {reply}"
                 );
-            } else if has.is_none() {
+            } else if has.is_none() && case.needs != Needs::Admin {
                 assert_eq!(
                     status,
                     StatusCode::NOT_FOUND,
@@ -451,6 +472,7 @@ async fn every_address_checks_access() {
 #[tokio::test]
 async fn every_address_needs_signing_in() {
     let server = start().await;
+    server.add_pack_font();
     let people = people(&server).await;
     let dir = tempfile::tempdir().unwrap();
     let f = fixture(&server, &people, &photo(dir.path(), 40, 30), 1).await;

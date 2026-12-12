@@ -12,6 +12,7 @@ use accordion_core::db::Database;
 use accordion_core::events::{Actor, Events, Via};
 use accordion_core::identity::{AuthMethod, Client, Identity, NewUser, Session};
 use accordion_core::live::Live;
+use accordion_core::packs::Packs;
 use accordion_core::storage::{ShareLevel, Storage};
 use accordion_core::takeout::{self, Imports, Takeout};
 use accordion_core::texts::{self, Texts};
@@ -169,6 +170,9 @@ async fn start_docs(
         live: Live::new(db.clone(), identity),
         link_origin: watch::channel(None).1,
         takeout,
+        // The font pack is on with the parts a test puts in
+        // `cache/packs/fonts/` before Docs starts, and downloads nothing.
+        packs: Packs::canned(db.clone(), dir).await.unwrap(),
     };
     let (stop, stopping) = watch::channel(false);
     let started = Docs.start(services, Stopping::new(stopping)).await.unwrap();
@@ -180,6 +184,24 @@ async fn start_docs(
 }
 
 impl Server {
+    /// The data folder, as the server's.
+    pub fn data_dir(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
+    /// Puts Poppins' regular Latin file in the font pack's Latin part, as
+    /// a download would.
+    pub fn add_pack_font(&self) {
+        let poppins = self.dir.path().join("cache/packs/fonts/latin/poppins");
+        std::fs::create_dir_all(&poppins).unwrap();
+        std::fs::write(
+            poppins.join("faces.json"),
+            r#"[{"file":"latin-400-normal.woff2","style":"normal","weights":[400,400],"range":"U+0000-00FF"}]"#,
+        )
+        .unwrap();
+        std::fs::write(poppins.join("latin-400-normal.woff2"), b"wOF2 poppins").unwrap();
+    }
+
     /// Docs started again on the same data, as after the server restarts
     /// or crashes. This one keeps running: stop its co-editing service
     /// first for a restart, or leave it for a crash, whose rooms never

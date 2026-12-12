@@ -2225,11 +2225,17 @@ async fn templates_can_be_hidden_from_the_home_screen() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{settings}");
-    assert_eq!(settings, json!({ "page": page, "show_templates": false }));
+    assert_eq!(
+        settings,
+        json!({ "page": page, "show_templates": false, "fonts": [] })
+    );
     let (_, settings) = server
         .api(alex, "PUT", "/settings", Some(json!({ "page": null })))
         .await;
-    assert_eq!(settings, json!({ "page": null, "show_templates": false }));
+    assert_eq!(
+        settings,
+        json!({ "page": null, "show_templates": false, "fonts": [] })
+    );
     let (_, sams) = server.api(&server.sam, "GET", "/settings", None).await;
     assert_eq!(sams["show_templates"], true);
 }
@@ -2240,7 +2246,10 @@ async fn new_documents_start_on_the_persons_default_page() {
     let alex = &server.alex;
     let (status, settings) = server.api(alex, "GET", "/settings", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(settings, json!({ "page": null, "show_templates": true }));
+    assert_eq!(
+        settings,
+        json!({ "page": null, "show_templates": true, "fonts": [] })
+    );
     let page = json!({ "size": "a5", "landscape": true, "margins": [36.0, 36.0, 36.0, 36.0] });
     let (status, settings) = server
         .api(alex, "PUT", "/settings", Some(json!({ "page": page })))

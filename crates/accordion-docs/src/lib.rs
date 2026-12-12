@@ -11,6 +11,7 @@
 mod api;
 pub mod comments;
 pub mod docx;
+pub mod font_pack;
 pub mod fonts;
 mod format;
 pub mod html;
@@ -31,6 +32,7 @@ use accordion_core::coedit::CoEditing;
 use accordion_core::events::Events;
 use accordion_core::identity::Identity;
 use accordion_core::live::Live;
+use accordion_core::packs::Packs;
 use accordion_core::storage::{AppPlace, Storage};
 use accordion_core::thumbnails::Thumbnails;
 use accordion_module::{BoxFuture, Module, Routes, Services, StartError, Started, Stopping};
@@ -75,6 +77,8 @@ impl Module for Docs {
             let comments = Comments::open(services.db.clone()).await?;
             let known = Known::open(services.db.clone()).await?;
             let settings = Settings::open(services.db).await?;
+            // The font pack (decision 43), which an admin turns on.
+            services.packs.register(&font_pack::FONT_PACK).await?;
             let state = DocsState {
                 identity: services.identity,
                 storage: services.storage.clone(),
@@ -86,6 +90,7 @@ impl Module for Docs {
                 known: known.clone(),
                 settings,
                 events: services.events,
+                packs: services.packs,
             };
             Ok(Started {
                 routes: Routes {
@@ -160,6 +165,8 @@ struct DocsState {
     settings: Settings,
     /// The event log, which rings people's bells about comments.
     events: Events,
+    /// The font pack's files, once an admin turns it on.
+    packs: Packs,
 }
 
 impl FromRef<DocsState> for Identity {

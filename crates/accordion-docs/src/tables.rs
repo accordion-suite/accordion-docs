@@ -68,4 +68,13 @@ ALTER TABLE docs_settings ADD COLUMN show_templates INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE docs_settings ADD COLUMN recent_templates TEXT NOT NULL DEFAULT '[]';
 ",
     },
+    Migration {
+        version: 6,
+        name: "Keep each person's fonts from the font pack",
+        sql: "
+-- The font pack's fonts the person added to their font menu (decision 43),
+-- as a JSON list of names.
+ALTER TABLE docs_settings ADD COLUMN fonts TEXT NOT NULL DEFAULT '[]';
+",
+    },
 ];

@@ -33,6 +33,7 @@ use crate::templates::Used;
 use crate::{DocsState, PLACE, docx, html, markdown, odt};
 
 mod comments;
+mod fonts;
 mod templates;
 mod versions;
 
@@ -89,6 +90,10 @@ pub(crate) fn routes(state: DocsState) -> Router {
             get(templates::settings).put(templates::change_settings),
         )
         .route("/imports", post(import))
+        .route("/fonts", get(fonts::list))
+        .route("/fonts/{id}/faces", get(fonts::faces))
+        .route("/fonts/{id}/files/{part}/{file}", get(fonts::file))
+        .route("/font-pack", get(fonts::pack).put(fonts::set_pack))
         .with_state(state)
 }
 
