@@ -11,6 +11,7 @@ use std::sync::Arc;
 use accordion_core::identity::SignedIn;
 use accordion_core::storage::ContentHash;
 use accordion_core::storage::{Access, Error, Item, ItemKind, Storage};
+use accordion_core::texts::Words;
 use accordion_core::thumbnails::{ConvertError, PictureError, ThumbnailKind};
 use accordion_module::{ApiError, Authenticated, coedit};
 use accordion_types::{ItemId, UserId};
@@ -18,7 +19,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,7 @@ use crate::{DocsState, PLACE, docx, html, markdown, odt};
 mod comments;
 mod fonts;
 mod templates;
+mod trash;
 mod versions;
 
 pub(crate) fn routes(state: DocsState) -> Router {
@@ -94,6 +96,9 @@ pub(crate) fn routes(state: DocsState) -> Router {
         .route("/fonts/{id}/faces", get(fonts::faces))
         .route("/fonts/{id}/files/{part}/{file}", get(fonts::file))
         .route("/font-pack", get(fonts::pack).put(fonts::set_pack))
+        .route("/trash", get(trash::list).delete(trash::empty))
+        .route("/trash/{id}", delete(trash::delete_forever))
+        .route("/trash/{id}/restore", post(trash::restore))
         .with_state(state)
 }
 
@@ -151,8 +156,28 @@ impl DocumentView {
 struct ListView {
     /// The top of the person's Docs place, where new documents go.
     top: ItemId,
-    /// Most recently changed first.
+    /// Most recently changed first, or for a search, those whose names
+    /// matched, then those whose text did, best first.
     documents: Vec<DocumentView>,
+    /// Every folder in the person's Docs place, for the sidebar.
+    folders: Vec<FolderView>,
+}
+
+/// A folder in the person's Docs place. The web app makes, renames, moves,
+/// and deletes folders through Drive's API, so Drive asks before a move
+/// shares anything, as in Notes (decision 32).
+#[derive(Serialize)]
+struct FolderView {
+    id: ItemId,
+    name: String,
+    /// The folder it's in, or null at the top of the Docs place.
+    parent: Option<ItemId>,
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    /// Words that all have to be in the name or the text.
+    q: Option<String>,
 }
 
 fn access_name(access: Access) -> &'static str {
@@ -196,13 +221,22 @@ async fn is_document(state: &DocsState, item: &Item) -> Result<bool, Error> {
 
 /// Every document under `folder`, depth first.
 async fn documents_in(state: &DocsState, folder: ItemId) -> Result<Vec<Item>, Error> {
+    Ok(walk(state, folder).await?.0)
+}
+
+/// Every document and every folder under `folder`, depth first.
+async fn walk(state: &DocsState, folder: ItemId) -> Result<(Vec<Item>, Vec<Item>), Error> {
     let storage = &state.storage;
     let mut found = Vec::new();
+    let mut folders = Vec::new();
     let mut waiting = vec![folder];
     while let Some(folder) = waiting.pop() {
         for child in storage.children(folder).await? {
             match child.kind {
-                ItemKind::Folder => waiting.push(child.id),
+                ItemKind::Folder => {
+                    waiting.push(child.id);
+                    folders.push(child);
+                }
                 ItemKind::File { .. } => {
                     if is_document(state, &child).await? {
                         found.push(child);
@@ -211,19 +245,30 @@ async fn documents_in(state: &DocsState, folder: ItemId) -> Result<Vec<Item>, Er
             }
         }
     }
-    Ok(found)
+    Ok((found, folders))
 }
 
 /// `GET /documents`: the person's documents in their Docs place, and the
-/// documents others shared with them, wherever those are.
+/// documents others shared with them, wherever those are, with the folders
+/// in the Docs place. With `q`, only documents whose name or text has
+/// every word.
 async fn list(
     State(state): State<DocsState>,
     Authenticated(me): Authenticated,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<ListView>, ApiError> {
     let user = me.user.id;
     let top = state.storage.place_folder(user, PLACE.id).await?;
-    let mut documents: Vec<DocumentView> = documents_in(&state, top)
-        .await?
+    let (mine, folders) = walk(&state, top).await?;
+    let folders = folders
+        .into_iter()
+        .map(|item| FolderView {
+            id: item.id,
+            name: item.name,
+            parent: item.parent.filter(|parent| *parent != top),
+        })
+        .collect();
+    let mut documents: Vec<DocumentView> = mine
         .into_iter()
         .map(|item| DocumentView::new(&state, item, "owner", None))
         .collect();
@@ -264,7 +309,46 @@ async fn list(
         }
     }
     documents.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then(a.name.cmp(&b.name)));
-    Ok(Json(ListView { top, documents }))
+    let words = Words::parse(query.q.as_deref().unwrap_or_default());
+    if !words.is_empty() {
+        documents = search(&state, &words, documents).await?;
+    }
+    Ok(Json(ListView {
+        top,
+        documents,
+        folders,
+    }))
+}
+
+/// The documents whose name or text has every one of `words`: those whose
+/// names do first, in the order given, then those whose text does, best
+/// first, as Drive's search orders them.
+async fn search(
+    state: &DocsState,
+    words: &Words,
+    documents: Vec<DocumentView>,
+) -> Result<Vec<DocumentView>, ApiError> {
+    let matched = state.texts.matching(words).await?;
+    let mut by_name = Vec::new();
+    let mut by_text = Vec::new();
+    for document in documents {
+        // Without `.html`, so "html" doesn't find every document.
+        if words.in_name(stem(&document.name)) {
+            by_name.push(document);
+            continue;
+        }
+        let rank = document
+            .sha256
+            .as_deref()
+            .and_then(ContentHash::from_hex)
+            .and_then(|hash| matched.rank(hash));
+        if let Some(rank) = rank {
+            by_text.push((rank, document));
+        }
+    }
+    by_text.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    by_name.extend(by_text.into_iter().map(|(_, document)| document));
+    Ok(by_name)
 }
 
 #[derive(Deserialize, Default)]

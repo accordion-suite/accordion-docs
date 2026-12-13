@@ -58,6 +58,8 @@ pub struct Server {
     pub thumbnails: Thumbnails,
     pub events: Events,
     pub identity: Identity,
+    /// Files' text, which a test reads with `make_now` before searching.
+    pub texts: Texts,
     pub alex: Person,
     pub sam: Person,
     pub dana: Person,
@@ -74,6 +76,7 @@ pub struct Started {
     _stop: watch::Sender<bool>,
     pub router: Router,
     pub coediting: CoEditing,
+    pub texts: Texts,
 }
 
 pub async fn start() -> Server {
@@ -110,6 +113,7 @@ pub async fn start_with(timing: Timing) -> Server {
     Server {
         router: started.router,
         coediting: started.coediting,
+        texts: started.texts,
         _stop: started._stop,
         alex: person(&identity, "alex", "Alex Kim", Role::Owner).await,
         sam: person(&identity, "sam", "Sam Kim", Role::User).await,
@@ -163,7 +167,7 @@ async fn start_docs(
         storage: storage.clone(),
         events: events.clone(),
         thumbnails: thumbnails.clone(),
-        texts,
+        texts: texts.clone(),
         transcripts: Transcripts::canned(db.clone(), storage.clone(), dir, |_| None)
             .await
             .unwrap(),
@@ -180,6 +184,7 @@ async fn start_docs(
         _stop: stop,
         router: Router::new().nest("/api/docs", started.routes.api.unwrap()),
         coediting,
+        texts,
     }
 }
 

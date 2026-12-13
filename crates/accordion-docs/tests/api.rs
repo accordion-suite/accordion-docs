@@ -197,6 +197,141 @@ async fn makes_documents_in_the_docs_place() {
 }
 
 #[tokio::test]
+async fn lists_folders_finds_documents_and_keeps_a_trash() {
+    let server = start().await;
+    let alex = server.as_person(&server.alex);
+    let top = server
+        .storage
+        .place_folder(server.alex.id, "docs")
+        .await
+        .unwrap();
+    let work = alex.create_folder(top, "Work").await.unwrap().id;
+    let reports = alex.create_folder(work, "Reports").await.unwrap().id;
+    let (status, budget) = server
+        .api(
+            &server.alex,
+            "POST",
+            "/documents",
+            Some(json!({ "folder": work, "name": "Budget" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{budget}");
+    let budget = budget["id"].as_str().unwrap().to_owned();
+    let trip = alex
+        .create_file(
+            reports,
+            "Trip plan.html",
+            html::page(
+                &[paragraph("We fly to Lisbon in May.")],
+                &accordion_docs::model::Parts::default(),
+                None,
+                None,
+                &Default::default(),
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+
+    // Every folder in the Docs place, each with the folder it's in.
+    let (_, list) = server.api(&server.alex, "GET", "/documents", None).await;
+    let mut folders: Vec<(String, Value)> = list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|folder| {
+            (
+                folder["name"].as_str().unwrap().to_owned(),
+                folder["parent"].clone(),
+            )
+        })
+        .collect();
+    folders.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        folders,
+        [
+            ("Reports".to_owned(), json!(work)),
+            ("Work".to_owned(), Value::Null)
+        ]
+    );
+    assert_eq!(list["documents"].as_array().unwrap().len(), 2);
+
+    // Search looks at names, without `.html`, and at the text.
+    let found = |list: &Value| -> Vec<String> {
+        list["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|document| document["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, list) = server
+        .api(&server.alex, "GET", "/documents?q=budget", None)
+        .await;
+    assert_eq!(found(&list), ["Budget.html"]);
+    let (_, list) = server
+        .api(&server.alex, "GET", "/documents?q=html", None)
+        .await;
+    assert!(found(&list).is_empty(), "{list}");
+    let accordion_core::storage::ItemKind::File { blob, .. } = &trip.kind else {
+        panic!("a document is a file");
+    };
+    assert!(server.texts.make_now(blob.hash).await.unwrap());
+    let (_, list) = server
+        .api(&server.alex, "GET", "/documents?q=lisbon%20may", None)
+        .await;
+    assert_eq!(found(&list), ["Trip plan.html"]);
+
+    // A document moved to the trash shows in Docs' trash, and comes back.
+    alex.delete(trip.id).await.unwrap();
+    let (_, trash) = server.api(&server.alex, "GET", "/trash", None).await;
+    assert_eq!(trash["documents"][0]["name"], "Trip plan.html");
+    assert!(trash["documents"][0]["trashed_at"].is_string(), "{trash}");
+    let (_, list) = server.api(&server.alex, "GET", "/documents", None).await;
+    assert_eq!(found(&list), ["Budget.html"]);
+    let (status, restored) = server
+        .api(
+            &server.alex,
+            "POST",
+            &format!("/trash/{}/restore", trip.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (_, list) = server.api(&server.alex, "GET", "/documents", None).await;
+    assert_eq!(list["documents"].as_array().unwrap().len(), 2);
+
+    // Deleting forever, one at a time or all at once, leaves other files in
+    // Drive's trash.
+    alex.delete(trip.id).await.unwrap();
+    let (status, _) = server
+        .api(&server.alex, "DELETE", &format!("/trash/{}", trip.id), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let page = alex
+        .create_file(top, "Page.html", b"<!DOCTYPE html><p>Hi</p>".as_slice())
+        .await
+        .unwrap();
+    alex.delete(page.id).await.unwrap();
+    alex.delete(budget.parse().unwrap()).await.unwrap();
+    let (_, trash) = server.api(&server.alex, "GET", "/trash", None).await;
+    assert_eq!(found(&trash), ["Budget.html"]);
+    let (status, _) = server.api(&server.alex, "DELETE", "/trash", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, trash) = server.api(&server.alex, "GET", "/trash", None).await;
+    assert!(found(&trash).is_empty(), "{trash}");
+    let left: Vec<String> = server
+        .storage
+        .trash(server.alex.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    assert_eq!(left, ["Page.html"]);
+}
+
+#[tokio::test]
 async fn downloads_a_document_in_each_format() {
     let server = start().await;
     let (status, made) = server

@@ -29,6 +29,10 @@ enum Needs {
     /// Admins only, such as the font pack's setting. Alex is the owner
     /// here; everyone else is refused.
     Admin,
+    /// Only the document's owner, Alex, such as for a document in the
+    /// trash, which is only in its owner's trash. Everyone else is told it
+    /// isn't there, even those it's shared with.
+    Owner,
 }
 
 /// What one case's request works on, made fresh for each person, so that
@@ -46,6 +50,8 @@ struct Fixture {
     picture: String,
     /// A Markdown file of Alex's in My Drive, shared as the document is.
     markdown: String,
+    /// Another document of Alex's, shared as the first is, in the trash.
+    trashed: String,
 }
 
 struct Case {
@@ -255,6 +261,17 @@ fn cases() -> Vec<Case> {
             |f| "/imports".into(),
             Some(json!({ "item": f.markdown, "confirmed": true }))
         ),
+        // Everyone has a trash of their own.
+        case!("GET", "/trash", Own, |f| "/trash".into()),
+        case!("DELETE", "/trash", Own, |f| "/trash".into()),
+        case!("POST", "/trash/{id}/restore", Owner, |f| format!(
+            "/trash/{}/restore",
+            f.trashed
+        )),
+        case!("DELETE", "/trash/{id}", Owner, |f| format!(
+            "/trash/{}",
+            f.trashed
+        )),
     ]
 }
 
@@ -366,19 +383,31 @@ async fn fixture(server: &Server, people: &People, picture: &[u8], n: usize) -> 
         .unwrap()
         .id;
 
+    let (status, made) = server
+        .api(
+            alex,
+            "POST",
+            "/documents",
+            Some(json!({ "name": format!("Old plans {n}") })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let trashed: ItemId = made["id"].as_str().unwrap().parse().unwrap();
+
     let document_id: ItemId = document.parse().unwrap();
     for (person, level) in [
         (&server.sam, ShareLevel::Editor),
         (&people.ray, ShareLevel::Commenter),
         (&people.kim, ShareLevel::Viewer),
     ] {
-        for item in [document_id, markdown] {
+        for item in [document_id, markdown, trashed] {
             storage
                 .share(item, person.id, level, alex.id)
                 .await
                 .unwrap();
         }
     }
+    storage.delete(trashed).await.unwrap();
     Fixture {
         n,
         document,
@@ -388,6 +417,7 @@ async fn fixture(server: &Server, people: &People, picture: &[u8], n: usize) -> 
         version: versions.last().unwrap()["id"].as_str().unwrap().to_owned(),
         picture: added["hash"].as_str().unwrap().to_owned(),
         markdown: markdown.to_string(),
+        trashed: trashed.to_string(),
     }
 }
 
@@ -447,7 +477,7 @@ async fn every_address_checks_access() {
             };
             let allowed = match (case.needs, has) {
                 (Needs::Own, _) => true,
-                (Needs::Admin, _) => name == "alex",
+                (Needs::Admin | Needs::Owner, _) => name == "alex",
                 (_, None) => false,
                 (needs, Some(has)) => has >= needs,
             };
@@ -456,7 +486,7 @@ async fn every_address_checks_access() {
                     status.is_success() || status == StatusCode::SWITCHING_PROTOCOLS,
                     "{label} as {name}: expected access, got {status}: {reply}"
                 );
-            } else if has.is_none() && case.needs != Needs::Admin {
+            } else if has.is_none() && case.needs != Needs::Admin || case.needs == Needs::Owner {
                 assert_eq!(
                     status,
                     StatusCode::NOT_FOUND,

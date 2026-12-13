@@ -34,6 +34,7 @@ use accordion_core::identity::Identity;
 use accordion_core::live::Live;
 use accordion_core::packs::Packs;
 use accordion_core::storage::{AppPlace, Storage};
+use accordion_core::texts::Texts;
 use accordion_core::thumbnails::Thumbnails;
 use accordion_module::{BoxFuture, Module, Routes, Services, StartError, Started, Stopping};
 use axum::extract::FromRef;
@@ -91,6 +92,7 @@ impl Module for Docs {
                 settings,
                 events: services.events,
                 packs: services.packs,
+                texts: services.texts,
             };
             Ok(Started {
                 routes: Routes {
@@ -167,6 +169,8 @@ struct DocsState {
     events: Events,
     /// The font pack's files, once an admin turns it on.
     packs: Packs,
+    /// Files' text, which search looks through.
+    texts: Texts,
 }
 
 impl FromRef<DocsState> for Identity {

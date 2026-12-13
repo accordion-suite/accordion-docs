@@ -30,7 +30,8 @@ Each document is an HTML file in its owner's Docs place, which Drive shows as a 
 
 | Path | What it's for | How it signs in |
 |---|---|---|
-| `/api/docs/` | The JSON API, described in `src/api.rs`: listing, making, opening, and copying documents | Session cookie or bearer token |
+| `/api/docs/` | The JSON API, described in `src/api.rs`: listing documents with the folders in the person's Docs place, searching their names and text with `?q=`, and making, opening, and copying documents | Session cookie or bearer token |
+| `/api/docs/trash` | The person's documents in Drive's trash that were in their Docs place: restoring one, deleting one for good, and emptying it, described in `src/api/trash.rs` | Session cookie or bearer token |
 | `/api/docs/documents/{id}/comments` | A document's comment threads: starting one, replying, resolving, editing, and deleting, described in `src/api/comments.rs` | Session cookie or bearer token |
 | `/api/docs/documents/{id}/people` | Everyone else who can open a document, for mentioning, for whoever can comment on it | Session cookie or bearer token |
 | `/api/docs/documents/{id}/live` | A WebSocket for editing a document together, with Yjs's sync and awareness messages | Session cookie or bearer token, and a matching `Origin` from a browser |
