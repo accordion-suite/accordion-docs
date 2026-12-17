@@ -5,6 +5,7 @@
 
 pub mod live;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use accordion_core::coedit::{CoEditing, Timing};
@@ -20,6 +21,7 @@ use accordion_core::thumbnails::{Thumbnails, Tools};
 use accordion_core::transcripts::Transcripts;
 use accordion_docs::model::{Block, Inline, Marks, Para};
 use accordion_docs::{Docs, html, yjs};
+use accordion_module::internet::Offline;
 use accordion_module::{Module, Services, Stopping};
 use accordion_types::{ItemId, Role, UserId};
 use axum::Router;
@@ -173,6 +175,8 @@ async fn start_docs(
             .unwrap(),
         live: Live::new(db.clone(), identity),
         link_origin: watch::channel(None).1,
+        server_address: watch::channel(None).1,
+        internet: Arc::new(Offline),
         takeout,
         // The font pack is on with the parts a test puts in
         // `cache/packs/fonts/` before Docs starts, and downloads nothing.
