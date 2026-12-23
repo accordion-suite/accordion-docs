@@ -1306,8 +1306,10 @@ mod live {
         assert_eq!(alex.blocks(), sam.blocks());
         assert!(alex.blocks() == both || alex.blocks() == other_order);
 
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let text = server.file_text(&id).await;
+        let blocks = alex.blocks();
+        let text = server
+            .saved(&id, |text| html::read(text.as_bytes()) == blocks)
+            .await;
         assert!(text.starts_with(MARKER));
         assert_eq!(html::read(text.as_bytes()), alex.blocks());
         assert!(html::state_in(text.as_bytes()).is_some());
@@ -1357,11 +1359,11 @@ mod live {
         assert_eq!(alex.blocks(), [paragraph("First words")]);
         alex.add_paragraph("More").await;
         drop(alex);
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(
-            file_blocks(&server, &id).await,
-            [paragraph("First words"), paragraph("More")]
-        );
+        let expected = [paragraph("First words"), paragraph("More")];
+        let text = server
+            .saved(&id, |text| html::read(text.as_bytes()) == expected)
+            .await;
+        assert_eq!(html::read(text.as_bytes()), expected);
 
         let (status, _) = server
             .api(
@@ -1402,17 +1404,16 @@ mod live {
         // editor had was lost to the comment's write.
         alex.take_in().await;
         alex.add_paragraph("More").await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let file = server.file_text(&id).await;
+        let expected = [
+            Block::Paragraph(Para::default(), Vec::new()),
+            paragraph("Typed"),
+            paragraph("More"),
+        ];
+        let file = server
+            .saved(&id, |text| html::read(text.as_bytes()) == expected)
+            .await;
         assert_eq!(html::comments_in(file.as_bytes()).len(), 1);
-        assert_eq!(
-            html::read(file.as_bytes()),
-            [
-                Block::Paragraph(Para::default(), Vec::new()),
-                paragraph("Typed"),
-                paragraph("More"),
-            ]
-        );
+        assert_eq!(html::read(file.as_bytes()), expected);
         assert_eq!(alex.blocks(), html::read(file.as_bytes()));
     }
 
@@ -1423,10 +1424,11 @@ mod live {
         let id = server.new_document(&server.alex).await;
         let mut alex = Browser::open(address, &server.alex, &id).await;
         alex.add_paragraph("Typed").await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
 
         // Someone saves an edited copy, such as from a synced computer.
-        let saved = server.file_text(&id).await;
+        let saved = server
+            .saved(&id, |text| text.contains("<p>Typed</p>"))
+            .await;
         let edited = saved.replace("<p>Typed</p>", "<p>Typed</p>\n<h2>Added elsewhere</h2>");
         let item = server
             .storage

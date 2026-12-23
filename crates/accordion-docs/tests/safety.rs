@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::Duration;
 
 use accordion_core::storage::ShareLevel;
 use accordion_docs::comments::Thread;
@@ -718,9 +717,9 @@ async fn a_hostile_editor_cant_put_a_script_in_the_file() {
     let mut sam = Browser::open(address, &server.sam, &id).await;
     sam.change(hostile_state).await;
     sam.add_paragraph("Still a document").await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-
-    let text = server.file_text(&id).await;
+    let text = server
+        .saved(&id, |text| text.contains("Still a document"))
+        .await;
     assert!(text.contains("Still a document"), "{text}");
     assert_safe(&text, "the saved file");
     let (status, _, downloaded) = server
@@ -738,8 +737,7 @@ async fn a_hostile_editor_cant_put_a_script_in_the_file() {
     // still works.
     let mut alex = Browser::open(address, &server.alex, &id).await;
     alex.add_paragraph("Fine").await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let text = server.file_text(&id).await;
+    let text = server.saved(&id, |text| text.contains("Fine")).await;
     assert!(text.contains("Fine"), "{text}");
     assert_safe(&text, "the file saved again");
 }
@@ -769,8 +767,7 @@ async fn a_hostile_state_in_a_file_opens_safely() {
 
     let mut alex = Browser::open(address, &server.alex, &id).await;
     alex.add_paragraph("Opened").await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let text = server.file_text(&id).await;
+    let text = server.saved(&id, |text| text.contains("Opened")).await;
     assert!(text.contains("Opened"), "{text}");
     // The hostile state's text is there, as text.
     assert!(text.contains("&lt;script&gt;steal()"), "{text}");

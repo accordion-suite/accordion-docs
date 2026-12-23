@@ -308,6 +308,20 @@ impl Server {
         text
     }
 
+    /// The file's text once `done` holds for it, after the document saves.
+    /// Saves come 200 ms after an edit, but a busy test runner can take
+    /// longer, so this waits up to 10 s rather than a set time.
+    pub async fn saved(&self, id: &str, done: impl Fn(&str) -> bool) -> String {
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = self.file_text(id).await;
+            if done(&text) || tokio::time::Instant::now() >= until {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     pub async fn names(&self, person: &Person) -> Vec<String> {
         let (status, list) = self.api(person, "GET", "/documents", None).await;
         assert_eq!(status, StatusCode::OK, "{list}");
